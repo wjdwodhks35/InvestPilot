@@ -1,6 +1,7 @@
 import os
 import asyncio
 from contextlib import asynccontextmanager, AsyncExitStack
+from datetime import datetime, timezone
 from dotenv import load_dotenv
 load_dotenv()
 from pathlib import Path
@@ -18,6 +19,7 @@ from app.settings import SettingsStore, apply_config, create_settings_router, Br
 from app.broker import TossBroker
 from app.integrations import NewsService, analyze, news_id
 from app.collection import Collector
+from app.live_watch import WATCH, WatchRule, save_rule
 
 @asynccontextmanager
 async def lifespan(app):
@@ -208,6 +210,30 @@ async def refresh_holdings(request:Request):
     except Exception as exc: raise HTTPException(502,connection_error(exc)) from None
 @app.get('/api/broker/holdings')
 def holdings(request:Request): return broker_accounts.get(request_user(request))['broker'].holdings
+@app.get("/live-watch")
+def live_watch_page():
+    return FileResponse(static / "live-watch.html")
+
+
+@app.get("/api/live-watch")
+async def live_watch_status(request: Request):
+    live_broker = broker_accounts.get(request_user(request))["broker"]
+    return {
+        "connection": live_broker.status(),
+        "items": live_broker.live_watch.snapshot(
+            engine, live_broker.connected, datetime.now(timezone.utc)
+        ),
+    }
+
+
+@app.put("/api/live-watch/{symbol}")
+async def update_live_watch(symbol: str, rule: WatchRule):
+    if symbol not in WATCH:
+        raise HTTPException(404, "등록된 관심종목이 아닙니다.")
+    save_rule(engine, symbol, rule, datetime.now(timezone.utc))
+    return rule
+
+
 @app.get('/api/market/quotes')
 def market_quotes(): return engine.market_state()
 @app.get('/api/market/history/{symbol}')

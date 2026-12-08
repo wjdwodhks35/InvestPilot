@@ -6,11 +6,16 @@ import json
 import os
 import time
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 import httpx
 from websockets.asyncio.client import connect
 from app.engine import WATCHLIST
+from app.live_watch import LiveWatch, WATCH
+
+PAPER_SYMBOLS = {symbol for symbol, _, _ in WATCHLIST}
+STREAM_SYMBOLS = sorted(PAPER_SYMBOLS | WATCH.keys())
+
 
 class TossBroker:
     def __init__(self, engine):
@@ -23,6 +28,7 @@ class TossBroker:
         self.token_lock=asyncio.Lock()
         self.connected=False;self.last_tick=None;self.error=None
         self.holdings=None
+        self.live_watch = LiveWatch()
 
     def status(self):
         return dict(configured=bool(self.client_id and self.client_secret),
@@ -60,16 +66,32 @@ class TossBroker:
         if frame.get('type')!='message': return
         parts=frame.get('topic','').split(':')
         if len(parts)!=3 or parts[:2]!=['trade','kr']:return
-        symbol=parts[2]
-        if symbol not in {s for s,n,t in WATCHLIST}:return
-        d=frame['data']
-        if d['currency']!='KRW':return
-        price=Decimal(d['price']);stamp=datetime.fromisoformat(d['timestamp'].replace('Z','+00:00'))
-        if not price.is_finite() or price<=0 or price!=price.to_integral_value() or not stamp.tzinfo:return
-        age=(datetime.now(timezone.utc)-stamp).total_seconds()
-        if age>60 or age< -5:return
-        # Preserve exchange timestamps. Old/replayed ticks cannot refresh quote freshness.
-        self.engine.market_tick(symbol,int(price),stamp.astimezone(timezone.utc).isoformat())
+        symbol = parts[2]
+        if symbol not in STREAM_SYMBOLS:
+            return
+        try:
+            data = frame["data"]
+            if data["currency"] != "KRW":
+                return
+            price = Decimal(data["price"])
+            stamp = datetime.fromisoformat(data["timestamp"].replace("Z", "+00:00"))
+            if not price.is_finite() or not 0 < price <= 100_000_000 or price % 1 or not stamp.tzinfo:
+                return
+        except (KeyError, TypeError, AttributeError, ValueError, InvalidOperation):
+            return
+        age = (datetime.now(timezone.utc) - stamp).total_seconds()
+        if not -5 <= age <= 60:
+            return
+        stamp = stamp.astimezone(timezone.utc)
+        if symbol in PAPER_SYMBOLS:
+            self.engine.market_tick(symbol, int(price), stamp.isoformat())
+        if symbol in WATCH:
+            try:
+                volume = Decimal(str(data.get("volume")))
+                if volume.is_finite() and 0 < volume <= 1_000_000_000 and volume % 1 == 0:
+                    self.live_watch.trade(self.engine, symbol, int(price), int(volume), stamp)
+            except (TypeError, ValueError, InvalidOperation):
+                pass
         self.last_tick=stamp.isoformat()
 
     async def keepalive(self,ws):
@@ -84,8 +106,9 @@ class TossBroker:
                 async with connect('wss://openapi-ws.tossinvest.com/ws/v1',
                     additional_headers={'Authorization':'Bearer '+token},open_timeout=15,
                     ping_interval=20,max_size=1_000_000,proxy=None) as ws:
+                    self.live_watch.reset()
                     self.connected=True;self.error=None
-                    await ws.send(json.dumps([{'type':'trade:kr','codes':[s for s,n,t in WATCHLIST]}]))
+                    await ws.send(json.dumps([{'type':'trade:kr','codes':STREAM_SYMBOLS}]))
                     heartbeat=asyncio.create_task(self.keepalive(ws))
                     try:
                         async for raw in ws:
@@ -98,5 +121,7 @@ class TossBroker:
             except Exception as exc:
                 self.error=type(exc).__name__+' — 인증정보·허용 IP·연결 상태를 확인하세요'
                 if '401' in str(exc):self.token=None;self.expires=0
-            finally:self.connected=False
+            finally:
+                self.connected=False
+                self.live_watch.reset()
             await asyncio.sleep(delay);delay=min(delay*2,60)
