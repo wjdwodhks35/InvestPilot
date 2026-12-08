@@ -26,6 +26,11 @@
     <div class="watch-actions"><button id="watch-refresh" type="button" class="outlined">보유종목·후보 갱신</button><a href="/settings">토스 연결 설정</a></div>
   </section>
   <p id="watch-error" role="alert"></p>
+  <section aria-labelledby="sell-title" class="watch-sell">
+    <h2 id="sell-title">매도 검토</h2>
+    <p id="sell-note" role="status">보유종목과 시세를 확인하는 중입니다.</p>
+    <ul id="watch-sell" class="watch-sell-list"></ul>
+  </section>
   <section aria-labelledby="holdings-title">
     <h2 id="holdings-title">내 토스 보유종목</h2>
     <p id="holding-note">연결된 토스 계좌에서 가져옵니다.</p>
@@ -42,6 +47,20 @@
     <p>한국 시간 평일 09:00~15:30의 체결을 관찰합니다. 연결 시작·재연결 직후의 부분 봉은 제외합니다. 기준은 직접 설정합니다. 국내 숫자 6자리 종목은 실시간 판단을 제공하고, 그 외 종목은 조회 현재가와 일봉을 표시합니다.</p>
   </details>
 </main>
+<template id="sell-item">
+  <li>
+    <div>
+      <h3 data-sell="name"></h3>
+      <p data-sell="reason"></p>
+      <small data-sell="time"></small>
+    </div>
+    <div class="watch-sell-prices">
+      <strong data-sell="price"></strong>
+      <small data-sell="position"></small>
+      <a data-sell="holding">설정한 축소 기준 보기</a>
+    </div>
+  </li>
+</template>
 <template id="watch-card">
   <article class="card watch-card">
     <header class="watch-card-header">
