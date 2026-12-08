@@ -71,10 +71,10 @@ def main():
                 page.route('**/api/market/quotes',lambda route:route.fulfill(json=[{'symbol':'005930','price':70000,'at':'2026-10-08T07:00:00+00:00'}]))
                 for width,label in [(1440,'desktop'),(390,'mobile')]:
                     page.set_viewport_size({'width':width,'height':1000})
-                    page.reload()
+                    page.goto(origin + "/")
                     page.wait_for_function("document.getElementById('portfolio-totals').textContent.includes('70,000')")
-                    assert page.locator('.workspace-menu a[aria-current="page"]').inner_text()=='대시보드'
-                    assert not page.locator('#strategy-tools').evaluate('(node)=>node.open')
+                    assert page.locator('.workspace-menu a[aria-current="page"]').inner_text()=='내 자산'
+                    assert not page.locator('#strategy-tools').is_visible()
                     assert not page.locator('#order').is_visible()
                     assert not page.locator('#real-holdings').is_visible()
                     assert not page.locator('#dividend-tax').is_visible()
@@ -108,13 +108,21 @@ def main():
                     assert page.locator('.workspace-top').bounding_box()['y']==0
                     page.screenshot(path=str(artifacts/f'workspace-{label}.png'),full_page=False)
 
-                    page.locator('.section-nav a[href="#strategy-tools"]').click()
+                    page.locator('.section-nav a[href="#history-area"]').click()
+                    assert page.get_by_role('heading', name='가상 주문 기록').is_visible()
+                    assert not page.locator('#portfolio-section').is_visible()
+                    assert not page.locator('#dividend-section').is_visible()
+                    page.locator('.section-nav a[href="#news-area"]').click()
+                    assert page.locator('#news').is_visible()
+                    assert not page.locator('#history-area').is_visible()
+                    page.locator('.section-nav a[href="#paper-area"]').click()
                     assert page.locator('#order').is_visible()
-                    page.locator('#strategy-tools > summary').click()
-                    assert not page.locator('#order').is_visible()
+                    assert not page.locator('#news').is_visible()
+                    page.go_back()
+                    page.wait_for_selector('#news', state='visible')
                     page.goto(origin+'/#paper-area')
                     page.wait_for_selector('#stock-search',state='visible')
-                    assert page.locator('#strategy-tools').evaluate('(node)=>node.open')
+                    assert page.locator('.section-nav a[aria-current="page"]').inner_text() == '모의투자'
                     page.wait_for_function("document.getElementById('live-prices').textContent.includes('삼성전자')")
                     assert '삼성전자' in page.locator('#live-prices').inner_text()
                     assert '005930' not in page.locator('#live-prices').inner_text()
@@ -134,13 +142,13 @@ def main():
                     coords=page.locator('#chart circle').evaluate_all('(nodes)=>nodes.map(n=>Number(n.getAttribute("cx")))')
                     assert abs((coords[1]-coords[0])/(coords[2]-coords[1])-3)<.01
 
-                    page.get_by_role('link',name='내 실제 계좌',exact=True).click()
-                    page.locator('#holdings-detail > summary').click()
-                    assert page.locator('#real-holdings').is_visible()
                     page.locator('#paper-source').select_option('toss_live')
                     page.locator('#source-save').click()
                     page.wait_for_function("document.getElementById('message').textContent.includes('소스를 저장')")
                     assert page.request.get(origin+'/api/state').json()['price_source']=='toss_live'
+                    page.get_by_role('link',name='내 실제 계좌',exact=True).click()
+                    page.locator('#holdings-detail > summary').click()
+                    assert page.locator('#real-holdings').is_visible()
                     page.locator('#portfolio-editor summary').click()
                     page.locator('#category-symbols input[value=\"005930\"]').check()
                     page.locator('#category-name').fill('반도체 테스트')
