@@ -6,12 +6,6 @@ from datetime import datetime, timedelta, timezone
 
 from pydantic import BaseModel, Field, model_validator
 
-WATCH = {
-    "005930": "삼성전자",
-    "353200": "대덕전자",
-    "007660": "이수페타시스",
-    "103590": "일진전기",
-}
 KST = timezone(timedelta(hours=9))
 BAR_SECONDS = 300
 HISTORY_LIMIT = 40
@@ -46,7 +40,6 @@ def write_setting(connection, key, value):
 class Bar:
     bucket: int
     close: int
-    volume: int
 
     @property
     def end(self):
@@ -76,9 +69,9 @@ def evaluate(rule, previous, bar):
         return "hold", "보유 중이며 축소 조건에 아직 해당하지 않습니다."
     if rule.entry is None:
         return "wait", "매수 확인 가격을 설정하세요."
-    if previous.close < rule.entry <= bar.close and bar.volume > previous.volume:
-        return "buy", "완료 5분봉이 매수 확인 가격을 회복하고 직전 봉보다 거래량이 늘었습니다."
-    return "wait", "가격 회복과 거래량 증가가 함께 확인되면 매수를 검토합니다."
+    if previous.close < rule.entry <= bar.close:
+        return "buy", "수신 체결로 만든 5분 구간 종가가 매수 확인 가격을 상향 돌파했습니다."
+    return "wait", "5분 구간 종가의 매수 확인 가격 상향 돌파를 기다리고 있습니다."
 
 
 class LiveWatch:
@@ -88,27 +81,26 @@ class LiveWatch:
     def reset(self):
         self.instruments.clear()
 
-    def trade(self, engine, symbol, price, volume, at):
+    def trade(self, engine, symbol, price, at, *, held=False):
         if not regular_hours(at):
             return
         bucket = int(at.timestamp()) // BAR_SECONDS
         state = self.instruments.get(symbol)
         if state is None:
-            self.instruments[symbol] = Instrument(at, Bar(bucket, price, volume))
+            self.instruments[symbol] = Instrument(at, Bar(bucket, price))
             return
         if at < state.at:
             return
         state.at = at
         if bucket == state.current.bucket:
             state.current.close = price
-            state.current.volume += volume
             return
 
         previous = state.previous
         completed = state.current
         continuous = bucket == completed.bucket + 1
         usable = continuous and state.current_is_complete
-        state.current = Bar(bucket, price, volume)
+        state.current = Bar(bucket, price)
         state.current_is_complete = continuous
         state.previous = completed if usable else None
         state.signal = None
@@ -122,7 +114,7 @@ class LiveWatch:
             start = datetime.fromtimestamp(completed.bucket * BAR_SECONDS, timezone.utc)
             if not stored or datetime.fromisoformat(stored["at"]) > start:
                 return
-            rule = WatchRule.model_validate(stored["rule"])
+            rule = WatchRule.model_validate(stored["rule"]).model_copy(update={"held": held})
             action, reason = evaluate(rule, previous, completed)
             signal = {
                 "symbol": symbol,
@@ -130,8 +122,7 @@ class LiveWatch:
                 "reason": reason,
                 "at": completed.end.isoformat(),
                 "price": completed.close,
-                "volume": completed.volume,
-                "previous_volume": previous.volume,
+                "held": held,
                 "rule_at": stored["at"],
             }
             key = f"live_watch_history:{symbol}"
@@ -144,22 +135,26 @@ class LiveWatch:
                 write_setting(connection, key, [signal, *history[:HISTORY_LIMIT - 1]])
         state.signal = signal
 
-    def snapshot(self, engine, connected, now):
+    def snapshot(self, engine, connected, now, universe):
         rows = []
         with engine.db() as connection:
-            for symbol, name in WATCH.items():
+            for item in universe:
+                symbol = item["symbol"]
+                held = item["group"] == "holding"
                 stored = read_setting(connection, f"live_watch_rule:{symbol}", None)
                 history = read_setting(connection, f"live_watch_history:{symbol}", [])
                 state = self.instruments.get(symbol)
                 age = (now - state.at).total_seconds() if state else float("inf")
                 fresh = connected and regular_hours(now) and -5 <= age <= 60
-                rule = stored["rule"] if stored else WatchRule().model_dump()
+                rule = {**(stored["rule"] if stored else WatchRule().model_dump()), "held": held}
                 signal = state.signal if fresh and state and stored else None
-                if signal and signal["rule_at"] != stored["at"]:
+                if signal and (signal["rule_at"] != stored["at"] or signal["held"] != held):
                     signal = None
                 if signal is None:
                     reason = "최근 60초 이내 실시간 체결이 없습니다."
-                    if not regular_hours(now):
+                    if not item.get("stream_supported", True):
+                        reason = "이 종목은 현재가와 일봉으로 확인할 수 있습니다."
+                    elif not regular_hours(now):
                         reason = "정규장 시간 범위 밖입니다."
                     if fresh:
                         reason = (
@@ -169,11 +164,22 @@ class LiveWatch:
                         )
                     action = "wait" if fresh else "unavailable"
                     signal = {"action": action, "reason": reason}
+                live_price = state.current.close if fresh else None
+                price = live_price or item["price"]
+                level = item["level"]
+                if level and price is not None and live_price is not None:
+                    low, high, average = level["low"], level["high"], level["ma20"]
+                    level = {
+                        **level,
+                        "range_percent": round((price - low) / (high - low) * 100, 1) if high > low else None,
+                        "distance20": round((price / average - 1) * 100, 2) if average else None,
+                    }
                 rows.append({
-                    "symbol": symbol,
-                    "name": name,
-                    "price": state.current.close if state else None,
-                    "at": state.at.isoformat() if state else None,
+                    **item,
+                    "price": price,
+                    "level": level,
+                    "return_pct": round((price / item["average"] - 1) * 100, 2) if price and item["average"] else None,
+                    "at": state.at.isoformat() if fresh else item["quote_at"],
                     "fresh": fresh,
                     "rule": rule,
                     "signal": signal,

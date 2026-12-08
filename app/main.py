@@ -19,7 +19,8 @@ from app.settings import SettingsStore, apply_config, create_settings_router, Br
 from app.broker import TossBroker
 from app.integrations import NewsService, analyze, news_id
 from app.collection import Collector
-from app.live_watch import WATCH, WatchRule, save_rule
+from app.live_watch import WatchRule, save_rule
+from app.watch_market import WATCH_REFRESH_SECONDS, refresh_watch
 
 @asynccontextmanager
 async def lifespan(app):
@@ -218,18 +219,39 @@ def live_watch_page():
 @app.get("/api/live-watch")
 async def live_watch_status(request: Request):
     live_broker = broker_accounts.get(request_user(request))["broker"]
-    return {
-        "connection": live_broker.status(),
-        "items": live_broker.live_watch.snapshot(
-            engine, live_broker.connected, datetime.now(timezone.utc)
-        ),
-    }
+    data = live_broker.watch_data
+    universe = data["items"]
+    now = datetime.now(timezone.utc)
+    items = live_broker.live_watch.snapshot(engine, live_broker.connected, now, universe)
+    for row in items:
+        if row["group"] == "holding" and (
+            "holdings" in data["errors"] or not data["holdings_at"]
+            or (now - datetime.fromisoformat(data["holdings_at"])).total_seconds() > 600
+        ):
+            row["signal"] = {"action": "unavailable", "reason": "보유내역을 다시 조회하세요."}
+    return {**data, "connection": live_broker.status(), "items": items}
+
+
+@app.post("/api/live-watch/refresh")
+async def refresh_live_watch(request: Request):
+    account = broker_accounts.get(request_user(request))
+    live_broker = account["broker"]
+    if not live_broker.status()["configured"]:
+        raise HTTPException(409, "설정에서 토스 API 연결을 먼저 확인하세요.")
+    async with account["lock"]:
+        now = datetime.now(timezone.utc)
+        previous = live_broker.watch_data["at"]
+        if not previous or (now - datetime.fromisoformat(previous)).total_seconds() >= WATCH_REFRESH_SECONDS:
+            await refresh_watch(live_broker, now)
+            account["holdings_retrieved_at"] = live_broker.watch_holdings_at
+    return await live_watch_status(request)
 
 
 @app.put("/api/live-watch/{symbol}")
-async def update_live_watch(symbol: str, rule: WatchRule):
-    if symbol not in WATCH:
-        raise HTTPException(404, "등록된 관심종목이 아닙니다.")
+async def update_live_watch(symbol: str, rule: WatchRule, request: Request):
+    live_broker = broker_accounts.get(request_user(request))["broker"]
+    if symbol not in live_broker.watch_symbols:
+        raise HTTPException(404, "실시간 판단을 지원하는 보유종목 또는 후보를 선택하세요.")
     save_rule(engine, symbol, rule, datetime.now(timezone.utc))
     return rule
 

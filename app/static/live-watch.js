@@ -1,84 +1,83 @@
 "use strict";
 
 const cards = new Map();
-const grid = document.getElementById("watch-grid");
+const groups = {
+    holding: document.getElementById("watch-holdings"),
+    candidate: document.getElementById("watch-candidates"),
+};
 const status = document.getElementById("watch-status");
 const errorBox = document.getElementById("watch-error");
-const labels = {
-    buy: "매수 검토",
-    reduce: "비중 축소 검토",
-    hold: "보유 관찰",
-    wait: "관망",
-    unavailable: "판단 보류",
-};
+const refreshButton = document.getElementById("watch-refresh");
+const labels = {buy: "매수 검토", reduce: "비중 축소 검토", hold: "보유 관찰", wait: "관망", unavailable: "판단 보류"};
 const time = new Intl.DateTimeFormat("ko-KR", {
-    timeZone: "Asia/Seoul", month: "numeric", day: "numeric",
-    hour: "2-digit", minute: "2-digit", second: "2-digit",
+    timeZone: "Asia/Seoul", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
 });
-const won = price => Number(price).toLocaleString("ko-KR") + "원";
+const formatPrice = (value, currency) => value == null ? "—"
+    : new Intl.NumberFormat("ko-KR", {style: "currency", currency}).format(value);
+const percent = value => value == null ? "—" : `${value > 0 ? "+" : ""}${value.toFixed(1)}%`;
 
 function makeCard(item) {
     const node = document.getElementById("watch-card").content.firstElementChild.cloneNode(true);
     const field = name => node.querySelector(`[data-field="${name}"]`);
     const form = node.querySelector("form");
+    form.hidden = !item.stream_supported;
     field("name").textContent = item.name;
     field("symbol").textContent = item.symbol;
     form.elements.entry.value = item.rule.entry ?? "";
     form.elements.exit.value = item.rule.exit ?? "";
-    form.elements.held.checked = item.rule.held;
     form.addEventListener("submit", async event => {
         event.preventDefault();
         const button = form.querySelector("button");
         button.disabled = true;
         try {
             const response = await fetch(`/api/live-watch/${item.symbol}`, {
-                method: "PUT",
-                headers: {"Content-Type": "application/json"},
+                method: "PUT", headers: {"Content-Type": "application/json"},
                 body: JSON.stringify({
                     entry: form.elements.entry.value ? form.elements.entry.valueAsNumber : null,
                     exit: form.elements.exit.value ? form.elements.exit.valueAsNumber : null,
-                    held: form.elements.held.checked,
                 }),
             });
-            if (!response.ok) {
-                throw Error(response.status === 422
-                    ? "확인 가격을 검토하세요. 축소 확인 가격은 매수 확인 가격보다 낮아야 합니다."
-                    : "기준을 저장하지 못했습니다. 연결 및 로그인을 확인하세요.");
-            }
-            field("message").textContent = "기준을 저장했습니다. 다음 완료 봉부터 다시 확인합니다.";
-            field("action").textContent = labels.wait;
-            field("action").dataset.action = "wait";
-            field("reason").textContent = "새 기준으로 완료 봉을 수집합니다.";
-            field("bar").textContent = "";
+            if (!response.ok) throw Error("기준을 저장하지 못했습니다. 가격과 로그인 상태를 확인하세요.");
+            field("message").textContent = "기준을 저장했습니다. 완료된 구간이 쌓이면 다시 판단합니다.";
         } catch (error) {
             field("message").textContent = error.message;
         } finally {
             button.disabled = false;
         }
     });
-    grid.append(node);
-    return field;
+    return {node, field};
 }
 
 function render(item) {
     if (!cards.has(item.symbol)) cards.set(item.symbol, makeCard(item));
-    const field = cards.get(item.symbol);
-    const {signal} = item;
-    field("price").textContent = item.price == null ? "시세 대기" : won(item.price);
+    const {node, field} = cards.get(item.symbol);
+    field("name").textContent = item.name;
+    node.querySelector("form").hidden = !item.stream_supported;
+    field("price").textContent = formatPrice(item.price, item.currency);
     field("time").textContent = item.at
-        ? `${item.fresh ? "" : "이전 체결 · "}${time.format(new Date(item.at))}`
-        : "최근 체결 없음";
-    if (field("action").textContent !== labels[signal.action]) {
-        field("action").textContent = labels[signal.action];
-    }
+        ? `${item.fresh ? "실시간 체결" : "조회 시세"} · ${time.format(new Date(item.at))}`
+        : item.price == null ? "시세 대기" : "계좌 조회 가격";
+    field("account").hidden = item.group !== "holding";
+    field("pnl").textContent = item.average == null ? "평단 확인 필요"
+        : `${percent(item.return_pct)} · 평단 ${formatPrice(item.average, item.currency)} · ${item.quantity}주`;
+    const level = item.level;
+    const range = level?.range_percent;
+    const label = range == null ? "위치 계산 전"
+        : range > 100 ? "최근 고점 위" : range < 0 ? "최근 저점 아래"
+        : range >= 67 ? "상단" : range >= 33 ? "중간" : "하단";
+    field("range").textContent = !level ? "일봉 조회 대기" : `${level.sessions}거래일 ${label}${range == null ? "" : ` · 범위의 ${range.toFixed(0)}%`}`;
+    field("range").title = level ? `${level.as_of} 기준 · 저점 ${formatPrice(level.low, item.currency)} · 고점 ${formatPrice(level.high, item.currency)}` : "";
+    field("trend").textContent = percent(level?.distance20);
+    field("trend").title = level?.ma20 ? `20일선 ${formatPrice(level.ma20, item.currency)} · ${level.as_of} 기준` : "";
+    field("selection").textContent = item.selection_reason || "";
+    const {signal} = item;
+    if (field("action").textContent !== labels[signal.action]) field("action").textContent = labels[signal.action];
     field("action").dataset.action = signal.action;
     field("reason").textContent = signal.reason;
-    field("bar").textContent = signal.at
-        ? `${time.format(new Date(signal.at))} 봉 마감 · ${won(signal.price)}`
-        : "";
+    field("bar").textContent = signal.at ? `${time.format(new Date(signal.at))} · ${formatPrice(signal.price, item.currency)}` : "";
     const history = item.history.slice(0, 8).map(row => {
         const li = document.createElement("li");
-        li.textContent = `${time.format(new Date(row.at))} · ${labels[row.action]} · ${won(row.price)}`;
+        li.textContent = `${time.format(new Date(row.at))} · ${labels[row.action]} · ${formatPrice(row.price, item.currency)}`;
         return li;
     });
     if (!history.length) {
@@ -87,32 +86,80 @@ function render(item) {
         history.push(li);
     }
     field("history").replaceChildren(...history);
+    return node;
 }
 
-async function refresh() {
+function renderPage({connection, items, errors, at, holdings_at: holdingsAt}) {
+    const message = connection.connected ? "토스 실시간 연결됨"
+        : connection.stream_enabled && connection.configured ? "토스 실시간 연결 대기 중" : "토스 실시간 시세 설정 필요";
+    if (status.textContent !== message) status.textContent = message;
+    errorBox.textContent = Object.values(errors).join(" ");
+    for (const [symbol, {node}] of cards) {
+        if (!items.some(item => item.symbol === symbol)) {
+            node.remove();
+            cards.delete(symbol);
+        }
+    }
+    for (const item of items) {
+        const node = render(item);
+        if (node.parentElement !== groups[item.group]) groups[item.group].append(node);
+    }
+    for (const [group, container] of Object.entries(groups)) {
+        // Preserve focus and form values during frequent quote updates.
+        let sibling = container.firstElementChild;
+        for (const item of items.filter(row => row.group === group)) {
+            const node = cards.get(item.symbol).node;
+            if (node !== sibling) container.insertBefore(node, sibling);
+            sibling = node.nextElementSibling;
+        }
+    }
+    document.getElementById("holding-note").textContent = holdingsAt
+        ? `잔고 조회 ${time.format(new Date(holdingsAt))} · ${groups.holding.childElementCount}종목`
+        : "토스 계좌를 연결하고 갱신하면 보유종목이 표시됩니다.";
+    document.getElementById("candidate-note").textContent = at
+        ? `갱신 ${time.format(new Date(at))} · 거래대금 상위 15개에서 조건을 충족한 후보 ${groups.candidate.childElementCount}개`
+        : "국내 거래대금 상위 15개 중 보통주를 분석합니다.";
+    if (connection.configured && !started && !refreshing) refreshMarket();
+}
+
+let refreshing = false;
+let started = false;
+let revision = 0;
+async function requestMarket(method) {
+    const id = ++revision;
     try {
-        const response = await fetch("/api/live-watch", {cache: "no-store"});
-        if (!response.ok) throw Error("시세 상태를 조회하지 못했습니다. 로그인 및 연결 상태를 확인하세요.");
-        const {connection, items} = await response.json();
-        const message = connection.connected ? "토스 실시간 연결됨"
-            : connection.stream_enabled && connection.configured ? "토스 실시간 연결 대기 중"
-                : "토스 실시간 시세 설정 필요";
-        if (status.textContent !== message) status.textContent = message;
-        errorBox.textContent = "";
-        items.forEach(render);
+        const suffix = method === "POST" ? "/refresh" : "";
+        const response = await fetch("/api/live-watch" + suffix, {method, cache: "no-store"});
+        if (!response.ok) throw Error("조회하지 못했습니다. 토스 연결과 로그인 상태를 확인하세요.");
+        const data = await response.json();
+        if (id === revision) renderPage(data);
     } catch (error) {
+        if (id !== revision) return;
         errorBox.textContent = error.message;
         status.textContent = "연결 확인 필요";
-        for (const field of cards.values()) {
+        for (const {field} of cards.values()) {
             field("action").textContent = labels.unavailable;
             field("action").dataset.action = "unavailable";
             field("reason").textContent = "시세 상태를 다시 확인할 때까지 판단을 보류합니다.";
             field("bar").textContent = "";
             field("time").textContent = "갱신 대기";
         }
-    } finally {
-        setTimeout(refresh, 4000);
     }
 }
 
-refresh();
+async function refreshMarket() {
+    if (refreshing) return;
+    started = true;
+    refreshing = true;
+    refreshButton.disabled = true;
+    try {
+        await requestMarket("POST");
+    } finally {
+        refreshing = false;
+        refreshButton.disabled = false;
+    }
+}
+refreshButton.onclick = refreshMarket;
+requestMarket("GET");
+setInterval(() => { if (!refreshing) requestMarket("GET"); }, 4000);
+setInterval(() => { if (started && document.visibilityState === "visible") refreshMarket(); }, 125000);

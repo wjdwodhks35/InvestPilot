@@ -11,10 +11,12 @@ from decimal import Decimal, InvalidOperation
 import httpx
 from websockets.asyncio.client import connect
 from app.engine import WATCHLIST
-from app.live_watch import LiveWatch, WATCH
+from app.live_watch import LiveWatch
 
+MAX_STREAM_TOPICS = 100
 PAPER_SYMBOLS = {symbol for symbol, _, _ in WATCHLIST}
-STREAM_SYMBOLS = sorted(PAPER_SYMBOLS | WATCH.keys())
+READ_PATHS = {"/api/v1/accounts", "/api/v1/holdings", "/api/v1/prices",
+              "/api/v1/exchange-rate", "/api/v1/rankings", "/api/v1/stocks", "/api/v1/candles"}
 
 
 class TossBroker:
@@ -29,6 +31,34 @@ class TossBroker:
         self.connected=False;self.last_tick=None;self.error=None
         self.holdings=None
         self.live_watch = LiveWatch()
+        self.watch_changed = asyncio.Event()
+        self.reset_watch()
+
+    def reset_watch(self):
+        self.watch_data = {"items": [], "errors": {}, "holdings_at": None, "at": None}
+        self.watch_holdings_at = None
+        self.watch_candles = {}
+        self.set_watch_symbols(set())
+
+    def set_watch_symbols(self, symbols):
+        selected = set()
+        for code in symbols:
+            if code in PAPER_SYMBOLS or len(PAPER_SYMBOLS | selected) < MAX_STREAM_TOPICS:
+                selected.add(code)
+        if getattr(self, "watch_symbols", None) == selected:
+            return
+        self.watch_symbols = selected
+        self.live_watch.instruments = {
+            code: item for code, item in self.live_watch.instruments.items() if code in selected
+        }
+        self.watch_changed.set()
+
+    async def send_subscriptions(self, ws):
+        while True:
+            self.watch_changed.clear()
+            codes = sorted(PAPER_SYMBOLS | self.watch_symbols)
+            await ws.send(json.dumps([{"type": "trade:kr", "codes": codes}]))
+            await self.watch_changed.wait()
 
     def status(self):
         return dict(configured=bool(self.client_id and self.client_secret),
@@ -46,7 +76,7 @@ class TossBroker:
             return self.token
 
     async def read(self,path,account=False,client=None,params=None):
-        if path not in ['/api/v1/accounts','/api/v1/holdings','/api/v1/prices','/api/v1/exchange-rate']:raise ValueError('읽기 허용 경로가 아닙니다')
+        if path not in READ_PATHS:raise ValueError('읽기 허용 경로가 아닙니다')
         async def call(c):
             headers={'Authorization':'Bearer '+await self.access_token(c)}
             if account:
@@ -67,7 +97,7 @@ class TossBroker:
         parts=frame.get('topic','').split(':')
         if len(parts)!=3 or parts[:2]!=['trade','kr']:return
         symbol = parts[2]
-        if symbol not in STREAM_SYMBOLS:
+        if symbol not in PAPER_SYMBOLS and symbol not in self.watch_symbols:
             return
         try:
             data = frame["data"]
@@ -85,13 +115,11 @@ class TossBroker:
         stamp = stamp.astimezone(timezone.utc)
         if symbol in PAPER_SYMBOLS:
             self.engine.market_tick(symbol, int(price), stamp.isoformat())
-        if symbol in WATCH:
-            try:
-                volume = Decimal(str(data.get("volume")))
-                if volume.is_finite() and 0 < volume <= 1_000_000_000 and volume % 1 == 0:
-                    self.live_watch.trade(self.engine, symbol, int(price), int(volume), stamp)
-            except (TypeError, ValueError, InvalidOperation):
-                pass
+        if symbol in self.watch_symbols:
+            held = any(row["symbol"] == symbol and row["group"] == "holding"
+                       for row in self.watch_data["items"])
+            if not held or "holdings" not in self.watch_data["errors"]:
+                self.live_watch.trade(self.engine, symbol, int(price), stamp, held=held)
         self.last_tick=stamp.isoformat()
 
     async def keepalive(self,ws):
@@ -108,15 +136,15 @@ class TossBroker:
                     ping_interval=20,max_size=1_000_000,proxy=None) as ws:
                     self.live_watch.reset()
                     self.connected=True;self.error=None
-                    await ws.send(json.dumps([{'type':'trade:kr','codes':STREAM_SYMBOLS}]))
+                    subscriptions = asyncio.create_task(self.send_subscriptions(ws))
                     heartbeat=asyncio.create_task(self.keepalive(ws))
                     try:
                         async for raw in ws:
                             self.consume(json.loads(raw));delay=1
                     finally:
-                        heartbeat.cancel()
-                        try:await heartbeat
-                        except asyncio.CancelledError:pass
+                        for task in (subscriptions, heartbeat):
+                            task.cancel()
+                        await asyncio.gather(subscriptions, heartbeat, return_exceptions=True)
             except asyncio.CancelledError:raise
             except Exception as exc:
                 self.error=type(exc).__name__+' — 인증정보·허용 IP·연결 상태를 확인하세요'
