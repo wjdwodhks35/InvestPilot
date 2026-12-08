@@ -59,6 +59,7 @@ def apply_config(broker, config):
     broker.enabled=config.get('stream_enabled',False)
     broker.token=None; broker.expires=0; broker.holdings=None
     broker.connected=False; broker.last_tick=None; broker.error=None
+    broker.reset_watch()
 
 
 def connection_error(exc):

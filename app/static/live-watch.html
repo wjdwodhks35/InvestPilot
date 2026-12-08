@@ -19,18 +19,27 @@
     </div>
   </nav>
   <header class="hero compact-hero watch-hero">
-    <div><h1>실시간 매매 판단</h1><p>토스 체결의 완료 5분봉을 기준으로 관심종목을 확인합니다.</p></div>
+    <div><h1>실시간 매매 판단</h1><p>토스 보유종목과 국내 거래대금 상위 종목에서 추린 후보를 함께 봅니다.</p></div>
   </header>
   <section class="watch-status" aria-label="시세 연결">
     <span id="watch-status" role="status">시세 연결 확인 중…</span>
-    <a href="/settings">토스 연결 설정</a>
+    <div class="watch-actions"><button id="watch-refresh" type="button" class="outlined">보유종목·후보 갱신</button><a href="/settings">토스 연결 설정</a></div>
   </section>
   <p id="watch-error" role="alert"></p>
-  <section id="watch-grid" aria-label="관심종목"></section>
+  <section aria-labelledby="holdings-title">
+    <h2 id="holdings-title">내 토스 보유종목</h2>
+    <p id="holding-note">연결된 토스 계좌에서 가져옵니다.</p>
+    <div id="watch-holdings" class="watch-grid"></div>
+  </section>
+  <section aria-labelledby="candidates-title">
+    <h2 id="candidates-title">추천 후보</h2>
+    <p id="candidate-note">국내 거래대금 상위 15개 중 보통주를 분석합니다.</p>
+    <div id="watch-candidates" class="watch-grid"></div>
+  </section>
   <details class="quiet-details watch-help">
     <summary>판단 기준</summary>
-    <p>매수는 종가가 확인 가격을 상향 돌파하고 직전 5분봉보다 거래량이 늘었을 때 표시됩니다. 보유 중으로 설정한 종목은 종가가 축소 확인 가격 이하일 때 비중 축소 검토를 표시합니다.</p>
-    <p>한국 시간 평일 09:00~15:30의 체결을 관찰합니다. 연결 시작·재연결 직후의 부분 봉은 제외합니다. 기준은 직접 설정하고, 화면의 신호와 기록은 조회 전용입니다.</p>
+    <p>매수 검토는 수신 체결로 만든 5분 구간 종가가 확인 가격을 상향 돌파할 때 표시됩니다. 실제 보유종목은 축소 확인 가격 이하에서 5분 구간을 마치면 비중 축소 검토가 표시됩니다.</p>
+    <p>한국 시간 평일 09:00~15:30의 체결을 관찰합니다. 연결 시작·재연결 직후의 부분 봉은 제외합니다. 기준은 직접 설정합니다. 국내 숫자 6자리 종목은 실시간 판단을 제공하고, 그 외 종목은 조회 현재가와 일봉을 표시합니다.</p>
   </details>
 </main>
 <template id="watch-card">
@@ -39,6 +48,12 @@
       <div><h2 data-field="name"></h2><small data-field="symbol"></small></div>
       <div class="watch-price"><strong data-field="price"></strong><small data-field="time"></small></div>
     </header>
+    <dl class="watch-level">
+      <div data-field="account"><dt>평단 대비</dt><dd data-field="pnl"></dd></div>
+      <div><dt>가격 위치</dt><dd data-field="range"></dd></div>
+      <div><dt>20일선 대비</dt><dd data-field="trend"></dd></div>
+    </dl>
+    <p data-field="selection" class="helper"></p>
     <div class="watch-judgment">
       <strong data-field="action" class="chip" aria-live="polite"></strong>
       <p data-field="reason"></p>
@@ -47,7 +62,6 @@
     <form class="watch-form">
       <label>매수 확인 가격 (원)<input name="entry" type="number" min="1" max="100000000" step="1"></label>
       <label>축소 확인 가격 (원)<input name="exit" type="number" min="1" max="100000000" step="1"></label>
-      <label class="watch-held"><input name="held" type="checkbox">보유 중</label>
       <button type="submit" class="outlined">기준 저장</button>
       <p data-field="message" role="status"></p>
     </form>

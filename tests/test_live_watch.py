@@ -1,38 +1,43 @@
+import asyncio
+import json
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from app.broker import TossBroker
+from app.broker import PAPER_SYMBOLS, TossBroker
 from app.engine import Engine
 from app.live_watch import KST, LiveWatch, WatchRule, save_rule
+from app.watch_market import refresh_watch
 
 START = datetime(2026, 12, 8, 9, 0, tzinfo=KST)
 SYMBOL = "103590"
+ROW = {"symbol": SYMBOL, "name": "일진전기", "group": "candidate", "currency": "KRW",
+       "price": None, "quote_at": None, "average": None, "level": None}
 
 
-def tick(watch, engine, minute, price, volume=10):
-    watch.trade(engine, SYMBOL, price, volume, START + timedelta(minutes=minute))
+def tick(watch, engine, minute, price, held=False):
+    watch.trade(engine, SYMBOL, price, START + timedelta(minutes=minute), held=held)
 
 
-def decision(watch, engine, minute):
-    return watch.snapshot(engine, True, START + timedelta(minutes=minute))[-1]
+def decision(watch, engine, minute, held=False):
+    row = {**ROW, "group": "holding" if held else "candidate"}
+    return watch.snapshot(engine, True, START + timedelta(minutes=minute), [row])[0]
 
 
-def test_completed_bars_volume_and_no_orders(tmp_path):
+def test_completed_bars_and_no_orders(tmp_path):
     engine = Engine(tmp_path / "owner.db")
     watch = LiveWatch()
     save_rule(engine, SYMBOL, WatchRule(entry=63800), START)
-    for minute, price, volume in [(0, 65000, 100), (5, 63000, 10), (10, 64000, 20)]:
-        tick(watch, engine, minute, price, volume)
+    for minute, price in [(0, 65000), (5, 63000), (10, 64000)]:
+        tick(watch, engine, minute, price)
     assert decision(watch, engine, 10)["signal"]["action"] == "wait"
     tick(watch, engine, 15, 63900)
     buy = decision(watch, engine, 15)
     assert buy["signal"]["action"] == "buy"
     assert buy["signal"]["price"] == 64000
-    assert buy["signal"]["volume"] == 20
-    assert buy["signal"]["previous_volume"] == 10
     assert len(buy["history"]) == 1
+    assert decision(watch, engine, 15, held=True)["signal"]["action"] == "wait"
     assert decision(watch, engine, 17)["signal"]["action"] == "unavailable"
     assert engine.snapshot()["orders"] == []
 
@@ -40,58 +45,122 @@ def test_completed_bars_volume_and_no_orders(tmp_path):
 def test_connection_gap_and_new_configuration_invalidate_signal(tmp_path):
     engine = Engine(tmp_path / "owner.db")
     watch = LiveWatch()
-    save_rule(engine, SYMBOL, WatchRule(held=True, exit=63000), START)
+    save_rule(engine, SYMBOL, WatchRule(exit=63000), START)
     for minute in (0, 5, 10, 15):
-        tick(watch, engine, minute, 62900)
-    assert decision(watch, engine, 15)["signal"]["action"] == "reduce"
-    tick(watch, engine, 20, 62800)
-    assert len(decision(watch, engine, 20)["history"]) == 1
-    save_rule(engine, SYMBOL, WatchRule(held=True, exit=61000), START + timedelta(minutes=20))
-    assert decision(watch, engine, 20)["signal"]["action"] == "wait"
-    tick(watch, engine, 45, 60000)
-    assert decision(watch, engine, 45)["signal"]["action"] == "wait"
+        tick(watch, engine, minute, 62900, held=True)
+    assert decision(watch, engine, 15, True)["signal"]["action"] == "reduce"
+    tick(watch, engine, 20, 62800, held=True)
+    assert len(decision(watch, engine, 20, True)["history"]) == 1
+    save_rule(engine, SYMBOL, WatchRule(exit=61000), START + timedelta(minutes=20))
+    assert decision(watch, engine, 20, True)["signal"]["action"] == "wait"
+    tick(watch, engine, 45, 60000, held=True)
+    assert decision(watch, engine, 45, True)["signal"]["action"] == "wait"
     watch.reset()
-    assert decision(watch, engine, 45)["signal"]["action"] == "unavailable"
-    assert len(decision(watch, engine, 45)["history"]) == 1
+    assert decision(watch, engine, 45, True)["signal"]["action"] == "unavailable"
+    assert len(decision(watch, engine, 45, True)["history"]) == 1
 
 
-def test_trade_subscription_uses_stock_volume_and_isolates_stores(tmp_path):
-    owner = Engine(tmp_path / "owner.db")
-    other = Engine(tmp_path / "other.db")
-    broker = TossBroker(owner)
-    save_rule(owner, SYMBOL, WatchRule(entry=63800), START)
+def test_subscription_replaces_symbols_and_keeps_paper_feed(tmp_path):
+    engine = Engine(tmp_path / "owner.db")
+    broker = TossBroker(engine)
 
-    def frame(minute, price, volume):
-        return {
-            "topic": f"trade:kr:{SYMBOL}", "type": "message",
-            "data": {"timestamp": (START + timedelta(minutes=minute)).isoformat(),
-                     "currency": "KRW", "price": str(price), "volume": volume},
-        }
+    async def scenario():
+        messages = asyncio.Queue()
 
-    for minute, price, volume in ((0, 64000, "10"), (5, 63000, "10"),
-                                  (10, 64000, "20"), (15, 63700, "10")):
-        with patch("app.broker.datetime", wraps=datetime) as clock:
-            clock.now.return_value = START + timedelta(minutes=minute)
-            broker.consume(frame(minute, 99999, "NaN"))
-            broker.consume(frame(minute, price, volume))
-    assert decision(broker.live_watch, owner, 15)["signal"]["price"] == 64000
-    assert decision(LiveWatch(), other, 15)["history"] == []
-    assert decision(LiveWatch(), other, 15)["rule"]["entry"] is None
-    assert owner.market_state() == []  # New observation-only symbols stay out of the paper feed.
+        class Socket:
+            async def send(self, value):
+                messages.put_nowait(json.loads(value)[0]["codes"])
+
+        worker = asyncio.create_task(broker.send_subscriptions(Socket()))
+        try:
+            assert set(await asyncio.wait_for(messages.get(), 1)) == PAPER_SYMBOLS
+            broker.set_watch_symbols({SYMBOL})
+            assert set(await asyncio.wait_for(messages.get(), 1)) == PAPER_SYMBOLS | {SYMBOL}
+            with patch("app.broker.datetime", wraps=datetime) as clock:
+                clock.now.return_value = START
+                broker.consume({
+                    "topic": f"trade:kr:{SYMBOL}", "type": "message",
+                    "data": {"timestamp": START.isoformat(), "currency": "KRW", "price": "64000"},
+                })
+            assert SYMBOL in broker.live_watch.instruments
+            assert engine.market_state() == []
+            broker.set_watch_symbols(set())
+            assert set(await asyncio.wait_for(messages.get(), 1)) == PAPER_SYMBOLS
+            assert SYMBOL not in broker.live_watch.instruments
+            broker.set_watch_symbols(f"{n:06}" for n in range(200))
+            assert len(await asyncio.wait_for(messages.get(), 1)) == 100
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
+    asyncio.run(scenario())
 
 
-def test_feature_routes_save_settings_and_validate_prices(tmp_path, monkeypatch):
+def mock_read(path, *, account=False, client=None, params=None):
+    if path == "/api/v1/holdings":
+        assert account is True
+        return {"items": [
+            {"symbol": SYMBOL, "quantity": "2", "name": "일진전기", "currency": "KRW",
+             "lastPrice": "64000", "averagePurchasePrice": "60000"},
+            {"symbol": "AAPL", "quantity": "1.5", "name": "애플", "currency": "USD",
+             "lastPrice": "200", "averagePurchasePrice": "185"},
+        ]}
+    if path == "/api/v1/rankings":
+        return {"rankedAt": (START + timedelta(seconds=1)).isoformat(),
+                "rankings": [{"symbol": s, "currency": "KRW"} for s in (SYMBOL, "005930", "069500")]}
+    if path == "/api/v1/stocks":
+        assert SYMBOL not in params["symbols"]
+        return [{"symbol": s, "name": name, "market": "KOSPI", "status": "ACTIVE",
+                 "isCommonShare": True, "currency": "KRW", "securityType": security}
+                for s, name, security in (("005930", "삼성전자", "STOCK"), ("069500", "ETF", "ETF"))]
+    if path == "/api/v1/prices":
+        return [{"symbol": code, "timestamp": START.isoformat(),
+                 "currency": "USD" if code == "AAPL" else "KRW",
+                 "lastPrice": {"AAPL": "204", SYMBOL: "64100", "005930": "218"}[code]}
+                for code in params["symbols"].split(",")]
+    assert path == "/api/v1/candles"
+    assert params["interval"] == "1d"
+    currency = "USD" if params["symbol"] == "AAPL" else "KRW"
+    return {"candles": [{"timestamp": (START - timedelta(days=20 - i)).isoformat(),
+                         "closePrice": str(200 + i), "lowPrice": str(190 + i),
+                         "highPrice": str(210 + i), "currency": currency}
+                        for i in range(-1, 21)]}
+
+
+def test_refresh_uses_account_and_real_ranking_with_read_only_requests(tmp_path):
+    broker = TossBroker(Engine(tmp_path / "owner.db"))
+
+    async def read(*args, **kwargs):
+        return mock_read(*args, **kwargs)
+
+    broker.read = read
+    data = asyncio.run(refresh_watch(broker, START))
+    assert [(row["symbol"], row["group"]) for row in data["items"]] == [
+        (SYMBOL, "holding"), ("AAPL", "holding"), ("005930", "candidate"),
+    ]
+    assert data["items"][0]["return_pct"] == 6.83
+    assert data["items"][1]["price"] == 204
+    assert data["items"][2]["level"]["as_of"] == "2026-12-07"
+    assert data["items"][2]["level"]["sessions"] == 21
+    assert broker.watch_symbols == {SYMBOL, "005930"}
+    assert broker.engine.snapshot()["orders"] == []
+
+
+def test_feature_routes_use_current_scoped_universe(tmp_path, monkeypatch):
     from app import main
 
     engine = Engine(tmp_path / "watch-api.db")
     broker = TossBroker(engine)
+    broker.watch_data["items"] = [ROW]
+    broker.set_watch_symbols({SYMBOL})
     monkeypatch.setattr(main, "engine", engine)
     monkeypatch.setattr(main.broker_accounts, "get", lambda account: {"broker": broker})
     with TestClient(main.app) as client:
         assert client.get("/live-watch").status_code == 200
-        assert client.put("/api/live-watch/999999", json={"entry": 100}).status_code == 404
-        assert client.put("/api/live-watch/103590", json={"entry": 100, "exit": 200}).status_code == 422
-        assert client.put("/api/live-watch/103590", json={"entry": 63800}).status_code == 200
+        assert client.put("/api/live-watch/005930", json={"entry": 100}).status_code == 404
+        assert client.put(f"/api/live-watch/{SYMBOL}", json={"entry": 100, "exit": 200}).status_code == 422
+        assert client.put(f"/api/live-watch/{SYMBOL}", json={"entry": 63800}).status_code == 200
         items = client.get("/api/live-watch").json()["items"]
-        assert items[-1]["rule"]["entry"] == 63800
-        assert items[-1]["signal"]["action"] == "unavailable"
+        assert len(items) == 1
+        assert items[0]["rule"]["entry"] == 63800
+        assert items[0]["signal"]["action"] == "unavailable"
