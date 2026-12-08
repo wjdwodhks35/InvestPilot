@@ -68,3 +68,16 @@
 .watch-panel > h2 { margin-top: 0; }
 .watch-panel h3 { margin-block: .75rem .35rem; }
 .watch-panel [hidden], .watch-panel[hidden], .watch-grid:empty { display: none; }
+
+.watch-buy-range {
+  display: grid;
+  gap: .25rem;
+  margin-block: .75rem;
+  padding: .75rem;
+  border: 1px solid #b9d9cb;
+  border-radius: 10px;
+  background: #edf8f2;
+  color: #164c3b;
+}
+.watch-buy-range h3 { margin: 0; font-size: .875rem; }
+.watch-buy-range strong { font-size: clamp(1.05rem, 4vw, 1.35rem); font-variant-numeric: tabular-nums; }

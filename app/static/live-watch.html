@@ -6,7 +6,7 @@
   <title>InvestPilot · 실시간 판단</title>
   <link rel="stylesheet" href="/static/material.css">
   <link rel="stylesheet" href="/static/workspace.css">
-  <link rel="stylesheet" href="/static/live-watch.css?v=trade-panels">
+  <link rel="stylesheet" href="/static/live-watch.css?v=buy-range">
 </head>
 <body>
 <main>
@@ -78,6 +78,11 @@
       <div><h2 data-field="name"></h2><small data-field="symbol"></small></div>
       <div class="watch-price"><strong data-field="price"></strong><small data-field="time"></small></div>
     </header>
+    <div data-field="buy-range" class="watch-buy-range" hidden>
+      <h3>매수 검토 가격 범위</h3>
+      <strong data-field="buy-prices"></strong>
+      <small data-field="buy-basis"></small>
+    </div>
     <dl class="watch-level">
       <div data-field="account"><dt>평단 대비</dt><dd data-field="pnl"></dd></div>
       <div><dt>가격 위치</dt><dd data-field="range"></dd></div>
@@ -90,7 +95,7 @@
       <small data-field="bar"></small>
     </div>
     <form class="watch-form">
-      <label>매수 확인 가격 (원)<input name="entry" type="number" min="1" max="100000000" step="1"></label>
+      <label>매수 신호 기준가 (원)<input name="entry" type="number" min="1" max="100000000" step="1"></label>
       <label>축소 확인 가격 (원)<input name="exit" type="number" min="1" max="100000000" step="1"></label>
       <button type="submit" class="outlined">기준 저장</button>
       <p data-field="message" role="status"></p>
@@ -101,7 +106,7 @@
     </details>
   </article>
 </template>
-<script src="/static/live-watch.js?v=trade-panels" defer></script>
+<script src="/static/live-watch.js?v=buy-range" defer></script>
 <script src="/static/auth.js" defer></script>
 </body>
 </html>
