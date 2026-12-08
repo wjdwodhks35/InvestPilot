@@ -144,7 +144,7 @@ async def refresh_watch(broker, now):
             errors["candidates"] = "거래대금 순위를 조회하지 못했습니다."
         else:
             ranked_at = timestamp(ranking.get("rankedAt"))
-            if ranked_at and timedelta(0) <= now - ranked_at <= timedelta(days=7):
+            if ranked_at and timedelta(seconds=-60) <= now - ranked_at <= timedelta(days=7):
                 pool = {
                     row["symbol"]: row for row in ranking["rankings"]
                     if market_symbol(row.get("symbol"), "KRW") and row.get("currency") == "KRW"

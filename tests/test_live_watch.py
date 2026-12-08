@@ -106,7 +106,7 @@ def mock_read(path, *, account=False, client=None, params=None):
              "lastPrice": "200", "averagePurchasePrice": "185"},
         ]}
     if path == "/api/v1/rankings":
-        return {"rankedAt": START.isoformat(),
+        return {"rankedAt": (START + timedelta(seconds=1)).isoformat(),
                 "rankings": [{"symbol": s, "currency": "KRW"} for s in (SYMBOL, "005930", "069500")]}
     if path == "/api/v1/stocks":
         assert SYMBOL not in params["symbols"]
