@@ -5,10 +5,14 @@ const sellCards = new Map();
 const groups = {
     holding: document.getElementById("watch-holdings"),
     candidate: document.getElementById("watch-candidates"),
+    buy: document.getElementById("watch-buy-signals"),
 };
 const sellList = document.getElementById("watch-sell");
 const sellNote = document.getElementById("sell-note");
 const status = document.getElementById("watch-status");
+const buyNote = document.getElementById("buy-note");
+const observation = document.getElementById("watch-observation");
+const switches = [...document.querySelectorAll(".watch-switch button")];
 const errorBox = document.getElementById("watch-error");
 const refreshButton = document.getElementById("watch-refresh");
 const labels = {buy: "매수 검토", reduce: "비중 축소 검토", hold: "보유 관찰", wait: "관망", unavailable: "판단 보류"};
@@ -19,9 +23,52 @@ const formatPrice = (value, currency) => value == null ? "—"
     : new Intl.NumberFormat("ko-KR", {style: "currency", currency}).format(value);
 const percent = value => value == null ? "—" : `${value > 0 ? "+" : ""}${value.toFixed(1)}%`;
 
+function showPanel(id) {
+    for (const button of switches) {
+        const panel = document.getElementById(button.getAttribute("aria-controls"));
+        const selected = panel.id === id;
+        panel.hidden = !selected;
+        button.setAttribute("aria-pressed", selected);
+    }
+}
+
+for (const button of switches) {
+    button.onclick = () => {
+        if (location.hash.startsWith("#watch-")) history.replaceState(null, "", location.pathname + location.search);
+        showPanel(button.getAttribute("aria-controls"));
+    };
+}
+
+let pendingCard = location.hash;
+function openLinkedCard() {
+    const hash = location.hash;
+    if (!hash.startsWith("#watch-") || pendingCard !== hash) return;
+    const card = document.getElementById(hash.slice(1));
+    const panel = card?.closest(".watch-panel");
+    if (!panel) return;
+    pendingCard = "";
+    showPanel(panel.id);
+    card.focus({preventScroll: true});
+    card.scrollIntoView({block: "start"});
+}
+
+window.addEventListener("hashchange", () => {
+    pendingCard = location.hash;
+    openLinkedCard();
+});
+
+function displayGroup(item) {
+    return item.group === "candidate" && item.fresh && item.signal.action === "buy" ? "buy" : item.group;
+}
+
+function setBuyNote(message) {
+    if (buyNote.textContent !== message) buyNote.textContent = message;
+}
+
 function makeCard(item) {
     const node = document.getElementById("watch-card").content.firstElementChild.cloneNode(true);
     node.id = `watch-${item.symbol}`;
+    node.tabIndex = -1;
     const field = name => node.querySelector(`[data-field="${name}"]`);
     const form = node.querySelector("form");
     form.hidden = !item.stream_supported;
@@ -146,24 +193,28 @@ function renderPage({connection, items, errors, at, holdings_at: holdingsAt}) {
             cards.delete(symbol);
         }
     }
-    for (const item of items) {
-        const node = render(item);
-        if (node.parentElement !== groups[item.group]) groups[item.group].append(node);
-    }
     for (const [group, container] of Object.entries(groups)) {
         // Preserve focus and form values during frequent quote updates.
         let sibling = container.firstElementChild;
-        for (const item of items.filter(row => row.group === group)) {
-            const node = cards.get(item.symbol).node;
+        for (const item of items.filter(row => displayGroup(row) === group)) {
+            const node = render(item);
             if (node !== sibling) container.insertBefore(node, sibling);
             sibling = node.nextElementSibling;
         }
     }
+    const buyCount = groups.buy.childElementCount;
+    const candidateCount = buyCount + groups.candidate.childElementCount;
+    observation.hidden = groups.candidate.childElementCount === 0;
+    setBuyNote(buyCount ? `매수 확인 가격을 돌파한 후보 ${buyCount}개`
+        : errors.candidates || !at ? "후보를 조회하면 매수 신호를 확인할 수 있습니다."
+        : !candidateCount ? "현재 조건을 충족하는 후보가 없습니다."
+        : "현재 매수 신호가 없습니다. 관찰 후보에서 매수 확인 가격을 설정할 수 있습니다.");
+    openLinkedCard();
     document.getElementById("holding-note").textContent = holdingsAt
         ? `잔고 조회 ${time.format(new Date(holdingsAt))} · ${groups.holding.childElementCount}종목`
         : "토스 계좌를 연결하고 갱신하면 보유종목이 표시됩니다.";
     document.getElementById("candidate-note").textContent = at
-        ? `갱신 ${time.format(new Date(at))} · 거래대금 상위 15개에서 조건을 충족한 후보 ${groups.candidate.childElementCount}개`
+        ? `갱신 ${time.format(new Date(at))} · 거래대금 상위 15개에서 조건을 충족한 후보 ${candidateCount}개`
         : "국내 거래대금 상위 15개 중 보통주를 분석합니다.";
     if (connection.configured && !started && !refreshing) refreshMarket();
 }
@@ -185,6 +236,9 @@ async function requestMarket(method) {
         status.textContent = "연결 확인 필요";
         renderSellReview([], null, true);
         setSellNote("시세를 다시 확인할 때까지 매도 검토를 보류합니다.");
+        setBuyNote("시세를 다시 확인할 때까지 매수 신호를 보류합니다.");
+        groups.candidate.prepend(...groups.buy.children);
+        observation.hidden = groups.candidate.childElementCount === 0;
         for (const {field} of cards.values()) {
             field("action").textContent = labels.unavailable;
             field("action").dataset.action = "unavailable";

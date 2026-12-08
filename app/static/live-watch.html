@@ -6,7 +6,7 @@
   <title>InvestPilot · 실시간 판단</title>
   <link rel="stylesheet" href="/static/material.css">
   <link rel="stylesheet" href="/static/workspace.css">
-  <link rel="stylesheet" href="/static/live-watch.css">
+  <link rel="stylesheet" href="/static/live-watch.css?v=trade-panels">
 </head>
 <body>
 <main>
@@ -21,29 +21,40 @@
   <header class="hero compact-hero watch-hero">
     <div><h1>실시간 매매 판단</h1><p>토스 보유종목과 국내 거래대금 상위 종목에서 추린 후보를 함께 봅니다.</p></div>
   </header>
+  <div class="watch-switch" role="group" aria-label="종목 목록">
+    <button type="button" aria-controls="watch-buy-panel" aria-pressed="true">매수 후보</button>
+    <button type="button" aria-controls="watch-sell-panel" aria-pressed="false">매도 검토</button>
+    <button type="button" aria-controls="watch-holding-panel" aria-pressed="false">내 보유</button>
+  </div>
   <section class="watch-status" aria-label="시세 연결">
     <span id="watch-status" role="status">시세 연결 확인 중…</span>
     <div class="watch-actions"><button id="watch-refresh" type="button" class="outlined">보유종목·후보 갱신</button><a href="/settings">토스 연결 설정</a></div>
   </section>
   <p id="watch-error" role="alert"></p>
-  <section aria-labelledby="sell-title" class="watch-sell">
+  <section id="watch-buy-panel" class="watch-panel" aria-labelledby="candidates-title">
+    <h2 id="candidates-title">매수 후보</h2>
+    <p id="candidate-note">국내 거래대금 상위 종목에서 후보를 확인하는 중입니다.</p>
+    <h3>매수 신호</h3>
+    <p id="buy-note" role="status">매수 기준 충족 여부를 확인하는 중입니다.</p>
+    <div id="watch-buy-signals" class="watch-grid"></div>
+    <div id="watch-observation" hidden>
+      <h3>관찰 후보</h3>
+      <div id="watch-candidates" class="watch-grid"></div>
+    </div>
+  </section>
+  <section id="watch-sell-panel" class="watch-panel" aria-labelledby="sell-title" hidden>
     <h2 id="sell-title">매도 검토</h2>
     <p id="sell-note" role="status">보유종목과 시세를 확인하는 중입니다.</p>
     <ul id="watch-sell" class="watch-sell-list"></ul>
   </section>
-  <section aria-labelledby="holdings-title">
+  <section id="watch-holding-panel" class="watch-panel" aria-labelledby="holdings-title" hidden>
     <h2 id="holdings-title">내 토스 보유종목</h2>
     <p id="holding-note">연결된 토스 계좌에서 가져옵니다.</p>
     <div id="watch-holdings" class="watch-grid"></div>
   </section>
-  <section aria-labelledby="candidates-title">
-    <h2 id="candidates-title">추천 후보</h2>
-    <p id="candidate-note">국내 거래대금 상위 15개 중 보통주를 분석합니다.</p>
-    <div id="watch-candidates" class="watch-grid"></div>
-  </section>
   <details class="quiet-details watch-help">
     <summary>판단 기준</summary>
-    <p>매수 검토는 수신 체결로 만든 5분 구간 종가가 확인 가격을 상향 돌파할 때 표시됩니다. 실제 보유종목은 축소 확인 가격 이하에서 5분 구간을 마치면 비중 축소 검토가 표시됩니다.</p>
+    <p>매수 신호는 후보의 5분봉 종가가 설정한 매수 확인 가격을 상향 돌파할 때 표시됩니다. 매도 검토는 토스 보유종목의 5분봉 종가가 설정한 축소 확인 가격 이하일 때 표시됩니다.</p>
     <p>한국 시간 평일 09:00~15:30의 체결을 관찰합니다. 연결 시작·재연결 직후의 부분 봉은 제외합니다. 기준은 직접 설정합니다. 국내 숫자 6자리 종목은 실시간 판단을 제공하고, 그 외 종목은 조회 현재가와 일봉을 표시합니다.</p>
   </details>
 </main>
@@ -90,7 +101,7 @@
     </details>
   </article>
 </template>
-<script src="/static/live-watch.js" defer></script>
+<script src="/static/live-watch.js?v=trade-panels" defer></script>
 <script src="/static/auth.js" defer></script>
 </body>
 </html>
