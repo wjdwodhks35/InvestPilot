@@ -1,10 +1,13 @@
 "use strict";
 
 const cards = new Map();
+const sellCards = new Map();
 const groups = {
     holding: document.getElementById("watch-holdings"),
     candidate: document.getElementById("watch-candidates"),
 };
+const sellList = document.getElementById("watch-sell");
+const sellNote = document.getElementById("sell-note");
 const status = document.getElementById("watch-status");
 const errorBox = document.getElementById("watch-error");
 const refreshButton = document.getElementById("watch-refresh");
@@ -18,6 +21,7 @@ const percent = value => value == null ? "—" : `${value > 0 ? "+" : ""}${value
 
 function makeCard(item) {
     const node = document.getElementById("watch-card").content.firstElementChild.cloneNode(true);
+    node.id = `watch-${item.symbol}`;
     const field = name => node.querySelector(`[data-field="${name}"]`);
     const form = node.querySelector("form");
     form.hidden = !item.stream_supported;
@@ -39,6 +43,7 @@ function makeCard(item) {
             });
             if (!response.ok) throw Error("기준을 저장하지 못했습니다. 가격과 로그인 상태를 확인하세요.");
             field("message").textContent = "기준을 저장했습니다. 완료된 구간이 쌓이면 다시 판단합니다.";
+            if (!refreshing) await requestMarket("GET");
         } catch (error) {
             field("message").textContent = error.message;
         } finally {
@@ -89,11 +94,52 @@ function render(item) {
     return node;
 }
 
+function setSellNote(message) {
+    if (sellNote.textContent !== message) sellNote.textContent = message;
+}
+
+function renderSellReview(items, holdingsAt, hasHoldingError) {
+    const holdings = items.filter(item => item.group === "holding");
+    const watching = holdings.filter(item => item.rule.exit != null);
+    const ready = watching.filter(item => item.fresh && item.signal.at && item.signal.action !== "unavailable");
+    const signals = hasHoldingError || !holdingsAt ? [] : ready.filter(item => item.signal.action === "reduce");
+    for (const [symbol, node] of sellCards) {
+        if (!signals.some(item => item.symbol === symbol)) {
+            node.remove();
+            sellCards.delete(symbol);
+        }
+    }
+    for (const item of signals) {
+        if (!sellCards.has(item.symbol)) {
+            const node = document.getElementById("sell-item").content.firstElementChild.cloneNode(true);
+            sellCards.set(item.symbol, node);
+            sellList.append(node);
+        }
+        const node = sellCards.get(item.symbol);
+        const field = name => node.querySelector(`[data-sell="${name}"]`);
+        const format = value => formatPrice(value, item.currency);
+        field("name").textContent = item.name;
+        field("reason").textContent = item.signal.reason;
+        field("time").textContent = `판단 시각 ${time.format(new Date(item.signal.at))} · 판단 가격 ${format(item.signal.price)}`;
+        field("price").textContent = format(item.price);
+        field("position").textContent = `평단 대비 ${percent(item.return_pct)} · 축소 기준 ${format(item.rule.exit)}`;
+        field("holding").href = `#watch-${item.symbol}`;
+    }
+
+    if (hasHoldingError || !holdingsAt) setSellNote("보유내역을 조회하면 매도 검토 종목이 표시됩니다.");
+    else if (!holdings.length) setSellNote("현재 조회된 보유종목이 없습니다.");
+    else if (!watching.length) setSellNote("보유종목 카드에서 축소 확인 가격을 설정하면 매도 검토를 시작합니다.");
+    else if (!ready.length) setSellNote("판단에 필요한 최근 5분 시세를 기다리고 있습니다.");
+    else if (!signals.length) setSellNote("판단 가능한 보유종목 중 축소 기준에 도달한 종목이 없습니다.");
+    else setSellNote(`축소 기준에 도달한 보유종목 ${signals.length}개`);
+}
+
 function renderPage({connection, items, errors, at, holdings_at: holdingsAt}) {
     const message = connection.connected ? "토스 실시간 연결됨"
         : connection.stream_enabled && connection.configured ? "토스 실시간 연결 대기 중" : "토스 실시간 시세 설정 필요";
     if (status.textContent !== message) status.textContent = message;
     errorBox.textContent = Object.values(errors).join(" ");
+    renderSellReview(items, holdingsAt, Boolean(errors.holdings));
     for (const [symbol, {node}] of cards) {
         if (!items.some(item => item.symbol === symbol)) {
             node.remove();
@@ -137,6 +183,8 @@ async function requestMarket(method) {
         if (id !== revision) return;
         errorBox.textContent = error.message;
         status.textContent = "연결 확인 필요";
+        renderSellReview([], null, true);
+        setSellNote("시세를 다시 확인할 때까지 매도 검토를 보류합니다.");
         for (const {field} of cards.values()) {
             field("action").textContent = labels.unavailable;
             field("action").dataset.action = "unavailable";
