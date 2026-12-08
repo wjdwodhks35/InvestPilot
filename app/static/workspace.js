@@ -19,22 +19,21 @@
   const rail=node('aside','workspace-rail');rail.id='workspace-rail';
   const brand=node('a','workspace-brand');brand.href='/';const mark=node('span','brand-mark','IP');brand.append(mark,node('span','','InvestPilot'));rail.append(brand,node('p','rail-caption','나의 투자 워크스페이스'));
   const menu=node('nav','workspace-menu');menu.setAttribute('aria-label','플랫폼 메뉴');
-  const items=[['/','대시보드','home'],['/#real-area','자산·보유종목','wallet'],['/#dividend-section','배당 플래너','chart'],['/lab','국내 AI 실험실','lab'],['/lab/us','미국 AI 실험실','globe'],['/lab/comparison','예측 비교','chart'],['/settings','연결 설정','settings']];
+  const items=[['/','내 자산','wallet'],['/live-watch','실시간 매매','chart'],['/#dividend-section','배당 플래너','chart'],['/#paper-area','모의투자','lab'],['/#history-area','주문 기록','chart'],['/#news-area','뉴스·규칙','globe'],['/lab','국내 AI 실험실','lab'],['/lab/us','미국 AI 실험실','globe'],['/lab/comparison','예측 비교','chart'],['/settings','연결 설정','settings']];
   const research=node('details','workspace-research');research.id='workspace-research';research.open=location.pathname.startsWith('/lab');research.append(node('summary','','전략·AI 실험'));
   const selected=items.find(([href])=>href===location.pathname);
   for(const [href,title,key] of items){const a=node('a','workspace-link');a.href=href;a.append(icon(key),node('span','',title));if(selected?.[0]===href){a.setAttribute('aria-current','page');}if(href.startsWith('/lab')){if(!research.parentNode)menu.append(research);research.append(a);}else menu.append(a);}
   rail.append(menu);
   const top=node('header','workspace-top');const toggle=node('button','workspace-toggle');toggle.type='button';toggle.id='workspace-toggle';toggle.setAttribute('aria-label','메뉴 열기');toggle.setAttribute('aria-controls',rail.id);toggle.setAttribute('aria-expanded','false');toggle.append(icon('menu'));
-  const crumbs=node('div','workspace-crumbs');crumbs.append(node('span','','워크스페이스'),icon('arrow'),node('strong','',selected?.[1]||'대시보드'));
+  const crumbs=node('div','workspace-crumbs');crumbs.append(node('span','','워크스페이스'),icon('arrow'),node('strong','',selected?.[1]||'내 자산'));
   const account=node('div','workspace-account');account.id='workspace-account';top.append(toggle,crumbs,account);
   const backdrop=node('button','workspace-backdrop');backdrop.type='button';backdrop.setAttribute('aria-label','메뉴 닫기');backdrop.hidden=true;
   document.body.prepend(skip,rail,top,backdrop);
   const dock=node('nav','mobile-dock');dock.setAttribute('aria-label','모바일 바로가기');
-  for(const [href,title,key] of [['/','홈','home'],['/#real-area','내 자산','wallet'],['/#dividend-section','배당','chart'],['/settings','설정','settings']]){
+  for(const [href,title,key] of [['/','내 자산','wallet'],['/live-watch','실시간 매매','chart'],['/#dividend-section','배당','chart'],['/settings','설정','settings']]){
     const link=node('a','');link.href=href;link.append(icon(key),node('span','',title));dock.append(link);
   }
-  function highlightDock(){for(const link of dock.querySelectorAll('a')){const url=new URL(link.href);const active=url.pathname===location.pathname&&(url.hash?url.hash===location.hash:!location.hash);if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');}}
-  highlightDock();window.addEventListener('hashchange',highlightDock);document.body.append(dock);
+  document.body.append(dock);
 
   document.body.dataset.workspacePage = location.pathname === '/settings' ? 'settings' : location.pathname === '/' ? 'dashboard' : 'research';
   function closeMenu(returnFocus=false){document.body.classList.remove('nav-open');toggle.setAttribute('aria-expanded','false');toggle.setAttribute('aria-label','메뉴 열기');backdrop.hidden=true;if(returnFocus)toggle.focus();}
@@ -47,15 +46,51 @@
   function revealDetails(target){
     for(let parent=target?.parentElement;parent;parent=parent.parentElement){if(parent.tagName==='DETAILS')parent.open=true;}
   }
-  function revealHash(hash){
-    try {const target=document.getElementById(decodeURIComponent(hash.slice(1)));if(target){revealDetails(target);if(target.tagName==='DETAILS')target.open=true;}}catch{}
+  const dashboardViews = [...main.querySelectorAll("[data-dashboard-view]")];
+  const dashboardLinks = [...main.querySelectorAll(".dashboard-nav a")];
+  const dashboardHeading = main.querySelector(".hero h1");
+  let currentView;
+  function hashTarget(hash) {
+    try {
+      return document.getElementById(decodeURIComponent(hash.slice(1)));
+    } catch {
+      return null;
+    }
   }
-  document.addEventListener('click',event=>{
-    const link=event.target.closest('a[href]');if(!link||event.defaultPrevented)return;
-    const url=new URL(link.href,location.href);if(url.origin===location.origin&&url.pathname===location.pathname&&url.hash)revealHash(url.hash);
+
+  function updateView(hash) {
+    const target = hashTarget(hash);
+    const view = target?.closest("[data-dashboard-view]") ?? (target ? currentView : null) ?? dashboardViews[0];
+    if (view) {
+      const changed = currentView !== view;
+      currentView = view;
+      for (const entry of dashboardViews) entry.hidden = entry !== view;
+      dashboardHeading.textContent = view.dataset.dashboardView;
+      crumbs.querySelector("strong").textContent = view.dataset.dashboardView;
+      if (changed && (!target || target === view || dashboardLinks.some(link => link.hash === hash))) {
+        window.requestAnimationFrame(() => window.scrollTo(0, 0));
+      }
+    }
+    for (const link of [...menu.querySelectorAll("a"), ...dock.querySelectorAll("a"), ...dashboardLinks]) {
+      const url = new URL(link.href);
+      const linkView = url.hash ? hashTarget(url.hash)?.closest("[data-dashboard-view]") : dashboardViews[0];
+      const samePath = url.pathname === location.pathname;
+      if (samePath && (!view || linkView === view)) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+    if (target) {
+      revealDetails(target);
+      if (target.tagName === "DETAILS") target.open = true;
+    }
+  }
+  document.addEventListener("click", event => {
+    const link = event.target.closest("a[href]");
+    if (!link || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const url = new URL(link.href, location.href);
+    if (url.origin === location.origin && url.pathname === location.pathname && url.hash) updateView(url.hash);
   });
-  window.addEventListener('hashchange',()=>revealHash(location.hash));
-  document.addEventListener('invalid',event=>revealDetails(event.target),true);
-  revealHash(location.hash);
-  main.querySelector('.appbar')?.remove();
+  window.addEventListener("hashchange", () => updateView(location.hash));
+  document.addEventListener("invalid", event => revealDetails(event.target), true);
+  updateView(location.hash);
+  main.querySelector(".appbar")?.remove();
 })();
