@@ -113,6 +113,12 @@ function render(item) {
     field("pnl").textContent = item.average == null ? "평단 확인 필요"
         : `${percent(item.return_pct)} · 평단 ${formatPrice(item.average, item.currency)} · ${item.quantity}주`;
     const level = item.level;
+    const buyRange = item.buy_review_range;
+    field("buy-range").hidden = item.group !== "candidate";
+    field("buy-prices").textContent = buyRange
+        ? `${formatPrice(buyRange.lower, item.currency)} ~ ${formatPrice(buyRange.upper, item.currency)}`
+        : "계산 가능한 가격 범위 없음";
+    field("buy-basis").textContent = buyRange ? `20일선 기준 · ${level.as_of}` : "";
     const range = level?.range_percent;
     const label = range == null ? "위치 계산 전"
         : range > 100 ? "최근 고점 위" : range < 0 ? "최근 저점 아래"

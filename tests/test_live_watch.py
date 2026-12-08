@@ -142,6 +142,8 @@ def test_refresh_uses_account_and_real_ranking_with_read_only_requests(tmp_path)
     assert data["items"][1]["price"] == 204
     assert data["items"][2]["level"]["as_of"] == "2026-12-07"
     assert data["items"][2]["level"]["sessions"] == 21
+    assert data["items"][2]["buy_review_range"] == {"lower": 210, "upper": 230}
+    assert all("buy_review_range" not in row for row in data["items"][:2])
     assert broker.watch_symbols == {SYMBOL, "005930"}
     assert broker.engine.snapshot()["orders"] == []
 

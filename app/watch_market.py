@@ -3,6 +3,8 @@
 import asyncio
 import re
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from math import ceil, floor
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -13,6 +15,7 @@ from app.portfolio import amount
 US_ZONE = ZoneInfo("America/New_York")
 CANDIDATE_POOL = 15
 CANDIDATE_COUNT = 5
+CANDIDATE_MAX_DISTANCE = 10
 CANDLE_TTL = timedelta(minutes=20)
 WATCH_REFRESH_SECONDS = 120
 
@@ -109,9 +112,14 @@ def select_candidates(rows, now):
         quote_at = timestamp(row["quote_at"])
         if (
             quote_at and -60 <= (now - quote_at).total_seconds() <= 4 * 86400
-            and distance is not None and trend is not None and 0 <= distance <= 10 and trend > 0
+            and distance is not None and trend is not None and 0 <= distance <= CANDIDATE_MAX_DISTANCE and trend > 0
         ):
-            row["selection_reason"] = "20일선 위 0~10% · 최근 20거래일 상승"
+            average = Decimal(str(level["ma20"]))
+            lower = ceil(average)
+            upper = floor(average * (1 + Decimal(CANDIDATE_MAX_DISTANCE) / 100))
+            if 0 < lower <= upper:
+                row["buy_review_range"] = {"lower": lower, "upper": upper}
+            row["selection_reason"] = f"20일선 위 0~{CANDIDATE_MAX_DISTANCE}% · 최근 20거래일 상승"
             qualified.append(row)
     qualified.sort(key=lambda row: (-row["level"]["return20"], row["symbol"]))
     return qualified[:CANDIDATE_COUNT]
