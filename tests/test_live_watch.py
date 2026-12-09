@@ -144,6 +144,8 @@ def test_refresh_uses_account_and_real_ranking_with_read_only_requests(tmp_path)
     assert data["items"][2]["level"]["sessions"] == 21
     assert data["items"][2]["buy_review_range"] == {"lower": 210, "upper": 230}
     assert all("buy_review_range" not in row for row in data["items"][:2])
+    assert all("sell_review_price" in row for row in data["items"][:2])
+    assert "sell_review_price" not in data["items"][2]
     assert broker.watch_symbols == {SYMBOL, "005930"}
     assert broker.engine.snapshot()["orders"] == []
 
@@ -196,3 +198,21 @@ def test_snapshot_batches_rules_and_handles_empty_universe(tmp_path, monkeypatch
     assert rows[0]["rule"]["entry"] is None
     assert rows[-1]["rule"]["entry"] == 100
     assert sum(statement.startswith("SELECT key, value") for statement in statements) == 2
+
+
+def test_sell_review_price_uses_ma20_then_recent_low():
+    from datetime import timezone as tz
+    from app.watch_market import sell_review_price
+
+    now = datetime(2026, 12, 9, 2, 0, tzinfo=tz.utc)
+    level = {"as_of": "2026-12-08", "sessions": 60, "low": 50000.0, "high": 80000.0, "ma20": 65432.7}
+    above = sell_review_price({"price": 70000.0, "level": level}, now)
+    assert above == {"price": 65432, "basis": "20일선 이탈 확인", "as_of": "2026-12-08"}
+    below = sell_review_price({"price": 60000.0, "level": level}, now)
+    assert below["price"] == 50000 and "60거래일 저점" in below["basis"]
+    assert sell_review_price({"price": 49000.0, "level": level}, now) is None
+    assert sell_review_price({"price": 70000.0, "level": None}, now) is None
+    stale = {**level, "as_of": "2026-11-20"}
+    assert sell_review_price({"price": 70000.0, "level": stale}, now) is None
+    no_average = {**level, "ma20": None}
+    assert sell_review_price({"price": 70000.0, "level": no_average}, now)["price"] == 50000
