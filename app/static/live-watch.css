@@ -111,3 +111,14 @@
   font-size: .875rem; font-weight: 600;
 }
 .watch-card [data-field="selection"]:empty { display: none; }
+
+.watch-assessment {
+  margin-block: .75rem;
+  padding: .75rem;
+  border: 1px solid #bdbdbd;
+  border-radius: 10px;
+}
+.watch-assessment p { margin: .4rem 0 0; overflow-wrap: anywhere; }
+.watch-assessment[data-status="risk"] { border-color: #202020; }
+.watch-assessment[data-status="risk"] .chip { background: #202020; color: #fff; }
+.watch-assessment[data-status="caution"] .chip { border: 1px solid #525252; }

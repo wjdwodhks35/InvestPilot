@@ -22,7 +22,7 @@ from app.collection import Collector
 from app.market_calendar import market_events
 from app.live_watch import WatchRule, save_rule
 from app.alerts import AlertMonitor
-from app.watch_market import WATCH_REFRESH_SECONDS, refresh_watch
+from app.watch_market import WATCH_REFRESH_SECONDS, holding_assessment, refresh_watch
 
 @asynccontextmanager
 async def lifespan(app):
@@ -233,12 +233,16 @@ async def live_watch_status(request: Request):
     now = datetime.now(timezone.utc)
     # Polled every few seconds: a remote DB round trip must not block the event loop (and /health).
     items = await asyncio.to_thread(live_broker.live_watch.snapshot, engine, live_broker.connected, now, universe)
+    holdings_current = (
+        "holdings" not in data["errors"] and data["holdings_at"] is not None
+        and (now - datetime.fromisoformat(data["holdings_at"])).total_seconds() <= 600
+    )
     for row in items:
-        if row["group"] == "holding" and (
-            "holdings" in data["errors"] or not data["holdings_at"]
-            or (now - datetime.fromisoformat(data["holdings_at"])).total_seconds() > 600
-        ):
+        if row["group"] != "holding":
+            continue
+        if not holdings_current:
             row["signal"] = {"action": "unavailable", "reason": "보유내역을 다시 조회하세요."}
+        row["holding_assessment"] = holding_assessment(row, now, holdings_current=holdings_current)
     return {**data, "connection": live_broker.status(), "items": items, "alerts": alert_monitor.status()}
 
 

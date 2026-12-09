@@ -18,6 +18,8 @@ CANDIDATE_COUNT = 5
 CANDIDATE_MAX_DISTANCE = 10
 CANDLE_TTL = timedelta(minutes=20)
 WATCH_REFRESH_SECONDS = 120
+HOLDING_EXIT_BUFFER = 0.02
+HOLDING_EXTENDED_DISTANCE = 10
 
 
 def market_symbol(symbol, currency):
@@ -99,6 +101,47 @@ def watch_row(item, group, quote, candles, now):
         "level": position_level(candles, price, item["currency"], now) if candles else None,
     }
     return row
+
+
+def holding_assessment(row, now, *, holdings_current):
+    """Classify price risk using the same observations shown on the holding card."""
+    def result(status, reason):
+        return {"status": status, "reason": reason}
+
+    if not holdings_current:
+        return result("unavailable", "보유내역을 다시 조회하세요.")
+    if row["signal"]["action"] == "reduce":
+        return result("risk", "완료 5분봉이 저장한 매도 검토 기준가 이하에서 마감했습니다.")
+
+    price, quote_at = row["price"], timestamp(row["at"])
+    if not price or not quote_at or not timedelta(minutes=-1) <= now - quote_at <= timedelta(days=4):
+        return result("unavailable", "시각을 확인할 수 있는 최근 시세가 필요합니다.")
+
+    exit_price = row["rule"]["exit"]
+    if exit_price and price <= exit_price:
+        return result("caution", "조회 가격이 저장한 매도 검토 기준가 이하입니다. 완료 5분봉을 확인하세요.")
+
+    level = row["level"]
+    zone = KST if row["currency"] == "KRW" else US_ZONE
+    if not level or not level.get("ma20") or level.get("return20") is None:
+        return result("unavailable", "20거래일 추세를 계산할 일봉이 부족합니다.")
+    daily_at = date.fromisoformat(level["as_of"])
+    if (now.astimezone(zone).date() - daily_at).days > 7 or quote_at.astimezone(zone).date() < daily_at:
+        return result("unavailable", "시세 또는 일봉을 갱신한 뒤 다시 확인하세요.")
+
+    if price < level["low"]:
+        return result("risk", f"조회 가격이 최근 {level['sessions']}거래일 저점 아래입니다.")
+    distance = level["distance20"]
+    trend = level["return20"]
+    if distance < 0 and trend < 0:
+        return result("risk", "20일선 아래에 있고 최근 20거래일 수익률도 음수입니다.")
+    if exit_price and (price - exit_price) / exit_price <= HOLDING_EXIT_BUFFER:
+        return result("caution", "조회 가격이 저장한 매도 검토 기준가보다 2% 이내로 높습니다.")
+    if distance >= HOLDING_EXTENDED_DISTANCE:
+        return result("caution", "20일선보다 10% 이상 높아 단기 되돌림을 살펴볼 구간입니다.")
+    if distance > 0 and trend > 0:
+        return result("favorable", "20일선 위에 있고 최근 20거래일 수익률도 양수입니다.")
+    return result("neutral", "20일선과 최근 20거래일 수익률에서 같은 방향의 신호가 확인되지 않습니다.")
 
 
 def sell_review_price(row, now):

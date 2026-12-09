@@ -20,6 +20,8 @@ const errorBox = document.getElementById("watch-error");
 const refreshButton = document.getElementById("watch-refresh");
 const levels = ["발", "무릎", "허리", "어깨", "머리"];
 const labels = {buy: "매수 검토", reduce: "비중 축소 검토", hold: "보유 관찰", wait: "관망", unavailable: "판단 보류"};
+const assessmentLabels = {risk: "위험", caution: "주의", neutral: "중립", favorable: "추세 양호", unavailable: "판단 보류"};
+const assessmentSummary = document.getElementById("holding-assessment-summary");
 const time = new Intl.DateTimeFormat("ko-KR", {
     timeZone: "Asia/Seoul", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
 });
@@ -121,6 +123,14 @@ function makeCard(item) {
     return {node, field};
 }
 
+function renderAssessment(field, assessment) {
+    field("holding-assessment").hidden = !assessment;
+    if (!assessment) return;
+    field("assessment-status").textContent = assessmentLabels[assessment.status];
+    field("holding-assessment").dataset.status = assessment.status;
+    field("assessment-reason").textContent = assessment.reason;
+}
+
 function render(item) {
     if (!cards.has(item.symbol)) cards.set(item.symbol, makeCard(item));
     const card = cards.get(item.symbol);
@@ -135,6 +145,7 @@ function render(item) {
         ? `${item.fresh ? "실시간 체결" : "조회 시세"} · ${time.format(new Date(item.at))}`
         : item.price == null ? "시세 대기" : "계좌 조회 가격";
     field("account").hidden = item.group !== "holding";
+    renderAssessment(field, item.holding_assessment);
     field("pnl").textContent = item.average == null ? "평단 확인 필요"
         : `${percent(item.return_pct)} · 평단 ${formatPrice(item.average, item.currency)} · ${item.quantity}주`;
     const level = item.level;
@@ -250,6 +261,11 @@ function renderPage({connection, items, errors, at, holdings_at: holdingsAt, ale
         symbols.add(item.symbol);
         byGroup[displayGroup(item)].push(item);
     }
+    const flagged = byGroup.holding.filter(item => ["risk", "caution"].includes(item.holding_assessment?.status));
+    const risks = flagged.filter(item => item.holding_assessment.status === "risk").length;
+    assessmentSummary.hidden = flagged.length === 0;
+    assessmentSummary.textContent = [risks && `위험 ${risks}종목`, flagged.length - risks && `주의 ${flagged.length - risks}종목`]
+        .filter(Boolean).join(" · ");
     for (const [symbol, {node}] of cards) {
         if (!symbols.has(symbol)) {
             node.remove();
@@ -300,11 +316,15 @@ async function requestMarket(method) {
         renderSellReview([], null, true);
         setSellNote("시세를 다시 확인할 때까지 매도 검토를 보류합니다.");
         setBuyNote("시세를 다시 확인할 때까지 매수 신호를 보류합니다.");
+        assessmentSummary.hidden = true;
         groups.candidate.prepend(...groups.buy.children);
         observation.hidden = groups.candidate.childElementCount === 0;
         for (const card of cards.values()) {
             card.key = undefined;
             const {field} = card;
+            if (!field("holding-assessment").hidden) {
+                renderAssessment(field, {status: "unavailable", reason: "시세 상태를 다시 확인할 때까지 판단을 보류합니다."});
+            }
             field("action").textContent = labels.unavailable;
             field("action").dataset.action = "unavailable";
             field("reason").textContent = "시세 상태를 다시 확인할 때까지 판단을 보류합니다.";
