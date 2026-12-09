@@ -144,8 +144,8 @@ def test_refresh_uses_account_and_real_ranking_with_read_only_requests(tmp_path)
     assert data["items"][2]["level"]["sessions"] == 21
     assert data["items"][2]["buy_review_range"] == {"lower": 210, "upper": 230}
     assert all("buy_review_range" not in row for row in data["items"][:2])
-    assert all("sell_review_price" in row for row in data["items"][:2])
-    assert "sell_review_price" not in data["items"][2]
+    assert all("sell_review_price" in row and "sell_target_price" in row for row in data["items"][:2])
+    assert "sell_review_price" not in data["items"][2] and "sell_target_price" not in data["items"][2]
     assert broker.watch_symbols == {SYMBOL, "005930"}
     assert broker.engine.snapshot()["orders"] == []
 
@@ -216,3 +216,17 @@ def test_sell_review_price_uses_ma20_then_recent_low():
     assert sell_review_price({"price": 70000.0, "level": stale}, now) is None
     no_average = {**level, "ma20": None}
     assert sell_review_price({"price": 70000.0, "level": no_average}, now)["price"] == 50000
+
+
+def test_sell_target_price_uses_recent_high_above_price():
+    from datetime import timezone as tz
+    from app.watch_market import sell_target_price
+
+    now = datetime(2026, 12, 9, 2, 0, tzinfo=tz.utc)
+    level = {"as_of": "2026-12-08", "sessions": 60, "low": 50000.0, "high": 80000.9, "ma20": 65432.7}
+    target = sell_target_price({"price": 70000.0, "level": level}, now)
+    assert target == {"price": 80000, "basis": "최근 60거래일 고점", "as_of": "2026-12-08"}
+    assert sell_target_price({"price": 79000.0, "level": level}, now) is None
+    assert sell_target_price({"price": 81000.0, "level": level}, now) is None
+    assert sell_target_price({"price": 70000.0, "level": {**level, "as_of": "2026-11-20"}}, now) is None
+    assert sell_target_price({"price": 70000.0, "level": None}, now) is None
