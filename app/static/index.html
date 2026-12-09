@@ -1,4 +1,4 @@
-<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>InvestPilot · 투자 대시보드</title><link rel="stylesheet" href="/static/material.css?v=monochrome"></head><body><link rel="stylesheet" href="/static/workspace.css?v=monochrome"><main>
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>InvestPilot · 투자 대시보드</title><link rel="stylesheet" href="/static/material.css?v=monochrome"><link rel="stylesheet" href="/static/dashboard-signals.css?v=1"></head><body><link rel="stylesheet" href="/static/workspace.css?v=monochrome"><main>
 <nav class="appbar" aria-label="주요 메뉴"><a class="brand" href="/">Invest<span>Pilot</span></a><div class="nav-links"><a href="/" aria-current="page">대시보드</a><a href="/live-watch">실시간 판단</a><a href="/lab">AI 실험실</a><a href="/lab/comparison">예측 비교</a><a href="/settings">설정</a></div></nav>
 <header class="hero compact-hero"><h1>내 실제 계좌</h1><a class="dashboard-settings" href="/settings">연결 설정</a></header>
 <nav class="section-nav dashboard-nav" aria-label="대시보드 화면">
@@ -6,6 +6,22 @@
 </nav>
 <p id="message" role="status" aria-live="polite"></p>
 <div id="real-area" data-dashboard-view="내 실제 계좌" aria-labelledby="portfolio-title">
+<section class="card" id="holding-signals" aria-labelledby="holding-signals-title">
+  <div class="portfolio-heading">
+    <h2 id="holding-signals-title">보유 종목 알림</h2>
+    <button id="holding-signals-refresh" class="outlined" type="button">알림 갱신</button>
+  </div>
+  <p id="holding-signals-status" role="status" class="muted">보유 종목을 확인하고 있습니다.</p>
+  <small id="holding-signals-time" class="muted"></small>
+  <div class="holding-signals-grid" id="holding-signals-grid" hidden>
+    <section data-signal-group="down"><h3>급하락 <span></span></h3><ul></ul><p class="muted"></p></section>
+    <section data-signal-group="up"><h3>급상승 <span></span></h3><ul></ul><p class="muted"></p></section>
+    <section data-signal-group="exit"><h3>매도 검토 <span></span></h3><ul></ul><p class="muted"></p></section>
+    <section data-signal-group="target"><h3>익절 참고 <span></span></h3><ul></ul><p class="muted"></p></section>
+  </div>
+  <small id="holding-signals-basis" class="muted"></small>
+</section>
+<script defer src="/static/dashboard-signals.js?v=1"></script>
 <div class="fx-topbar"><button id="fx-open" class="outlined" type="button" aria-haspopup="dialog">USD/KRW 환율 확인 필요 · 그래프 보기</button><small id="fx-top-time"></small></div><dialog id="fx-dialog" aria-labelledby="fx-title"><div class="portfolio-heading"><h2 id="fx-title">USD/KRW 환율 조회 기록</h2><button id="fx-close" type="button" class="outlined">닫기</button></div><p id="fx-detail"></p><label>표시 기간<select id="fx-period"><option value="7">최근 7일</option><option value="30">최근 30일</option><option value="all" selected>전체 기록</option></select></label><svg id="fx-chart" viewBox="0 0 720 280" role="img" aria-label="조회한 USD/KRW 환율 그래프"></svg><p id="fx-chart-caption" class="muted"></p><button id="fx-dialog-refresh" type="button">환율 새로 조회</button><p id="fx-dialog-message" role="status"></p></dialog>
 <details class="quiet-details" id="connection-detail"><summary>연결 상태 보기</summary><p id="integration-status" class="helper">연결 상태 확인 중…</p></details>
 <section class="card" id="portfolio-section" aria-labelledby="portfolio-title">
