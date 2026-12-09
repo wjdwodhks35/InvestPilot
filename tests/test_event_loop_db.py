@@ -76,3 +76,62 @@ def test_settings_routes_keep_database_off_event_loop(tmp_path, forbid_db_on_eve
         assert client.put("/api/settings/toss", headers=headers, json=data).status_code == 200
         assert client.delete("/api/settings/toss", headers=headers).status_code == 200
     assert forbid_db_on_event_loop == []
+
+
+def test_stream_ticks_are_coalesced_and_written_off_event_loop(tmp_path, monkeypatch, forbid_db_on_event_loop):
+    import json
+    from datetime import datetime, timezone
+
+    import app.broker as broker_module
+
+    engine = Engine(tmp_path / "stream.db")
+    broker = TossBroker(engine)
+    writes = []
+    original_tick = engine.market_tick
+    monkeypatch.setattr(engine, "market_tick", lambda *args: (writes.append(args), original_tick(*args)))
+    monkeypatch.setattr(broker_module, "TICK_FLUSH_SECONDS", 0.05)
+
+    async def token(client):
+        return "token"
+
+    monkeypatch.setattr(broker, "access_token", token)
+    symbol = sorted(broker_module.PAPER_SYMBOLS)[0]
+
+    class FakeSocket:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, message):
+            self.sent.append(message)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def __aiter__(self):
+            return self.frames()
+
+        async def frames(self):
+            for price in range(100, 300):
+                yield json.dumps({"type": "message", "topic": f"trade:kr:{symbol}", "data": {
+                    "price": str(price), "currency": "KRW",
+                    "timestamp": datetime.now(timezone.utc).isoformat()}})
+                await asyncio.sleep(0)
+            await asyncio.sleep(0.2)  # let the periodic writer run before the socket closes
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(broker_module, "connect", lambda *args, **kwargs: FakeSocket())
+
+    async def scenario():
+        try:
+            await broker.loop()
+        except asyncio.CancelledError:
+            pass
+
+    asyncio.run(scenario())
+    assert forbid_db_on_event_loop == []
+    assert [q["price"] for q in engine.market_state() if q["symbol"] == symbol] == [299]
+    assert 1 <= len(writes) < 20  # 200 trades, coalesced into a few periodic writes
+    assert broker.pending_ticks is None

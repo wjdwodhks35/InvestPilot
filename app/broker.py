@@ -4,6 +4,7 @@ Real holdings and market ticks never alter paper cash or trigger paper orders.
 import asyncio
 import json
 import os
+import threading
 import time
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -12,6 +13,7 @@ import httpx
 from websockets.asyncio.client import connect
 from app.engine import WATCHLIST
 from app.live_watch import LiveWatch
+TICK_FLUSH_SECONDS=2
 
 MAX_STREAM_TOPICS = 100
 PAPER_SYMBOLS = {symbol for symbol, _, _ in WATCHLIST}
@@ -30,6 +32,10 @@ class TossBroker:
         self.token_lock=asyncio.Lock()
         self.connected=False;self.last_tick=None;self.error=None
         self.holdings=None
+        # While streaming, ticks are coalesced to the latest price per symbol and
+        # written in a worker thread every TICK_FLUSH_SECONDS (see loop/flush_ticks).
+        self.pending_ticks=None
+        self.tick_lock=threading.Lock()
         self.live_watch = LiveWatch()
         self.watch_changed = asyncio.Event()
         self.reset_watch()
@@ -114,13 +120,32 @@ class TossBroker:
             return
         stamp = stamp.astimezone(timezone.utc)
         if symbol in PAPER_SYMBOLS:
-            self.engine.market_tick(symbol, int(price), stamp.isoformat())
+            if self.pending_ticks is None:
+                self.engine.market_tick(symbol, int(price), stamp.isoformat())
+            else:
+                with self.tick_lock:
+                    previous = self.pending_ticks.get(symbol)
+                    if previous is None or previous[1] <= stamp.isoformat():
+                        self.pending_ticks[symbol] = (int(price), stamp.isoformat())
         if symbol in self.watch_symbols:
             held = any(row["symbol"] == symbol and row["group"] == "holding"
                        for row in self.watch_data["items"])
             if not held or "holdings" not in self.watch_data["errors"]:
                 self.live_watch.trade(self.engine, symbol, int(price), stamp, held=held)
         self.last_tick=stamp.isoformat()
+
+    def flush_ticks(self):
+        with self.tick_lock:
+            pending=self.pending_ticks or {}
+            if self.pending_ticks is not None: self.pending_ticks={}
+        for symbol,(price,at) in pending.items():
+            self.engine.market_tick(symbol,price,at)
+
+    async def tick_writer(self):
+        # A remote DB round trip per trade would block the event loop (and /health).
+        while True:
+            await asyncio.sleep(TICK_FLUSH_SECONDS)
+            await asyncio.to_thread(self.flush_ticks)
 
     async def keepalive(self,ws):
         while True:
@@ -138,13 +163,19 @@ class TossBroker:
                     self.connected=True;self.error=None
                     subscriptions = asyncio.create_task(self.send_subscriptions(ws))
                     heartbeat=asyncio.create_task(self.keepalive(ws))
+                    self.pending_ticks={}
+                    writer=asyncio.create_task(self.tick_writer())
                     try:
                         async for raw in ws:
-                            self.consume(json.loads(raw));delay=1
+                            # Bar completion reads/writes the DB: keep it off the event loop.
+                            await asyncio.to_thread(self.consume,json.loads(raw));delay=1
                     finally:
-                        for task in (subscriptions, heartbeat):
+                        for task in (subscriptions, heartbeat, writer):
                             task.cancel()
-                        await asyncio.gather(subscriptions, heartbeat, return_exceptions=True)
+                        await asyncio.gather(subscriptions, heartbeat, writer, return_exceptions=True)
+                        try: await asyncio.to_thread(self.flush_ticks)
+                        except Exception: pass
+                        self.pending_ticks=None
             except asyncio.CancelledError:raise
             except Exception as exc:
                 self.error=type(exc).__name__+' — 인증정보·허용 IP·연결 상태를 확인하세요'
