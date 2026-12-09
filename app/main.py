@@ -21,6 +21,7 @@ from app.integrations import NewsService, analyze, news_id
 from app.collection import Collector
 from app.market_calendar import market_events
 from app.live_watch import WatchRule, save_rule
+from app.alerts import AlertMonitor
 from app.watch_market import WATCH_REFRESH_SECONDS, refresh_watch
 
 @asynccontextmanager
@@ -34,7 +35,7 @@ async def lifespan(app):
 
 @asynccontextmanager
 async def web_lifespan(app):
-    tasks=[asyncio.create_task(ai_experiment.loop(ai_snapshot))]
+    tasks=[asyncio.create_task(ai_experiment.loop(ai_snapshot)),asyncio.create_task(alert_monitor.loop())]
     if collector.enabled: tasks.append(asyncio.create_task(collector.loop()))
     elif news_service.feeds: tasks.append(asyncio.create_task(news_service.loop()))
     try:
@@ -67,6 +68,7 @@ except ValueError:
     apply_config(broker,{})
 
 broker_accounts=BrokerAccounts(settings_store,broker)
+alert_monitor=AlertMonitor(broker_accounts)
 async def restart_broker(config):
     await broker_accounts.restart('owner',config)
 
@@ -237,7 +239,7 @@ async def live_watch_status(request: Request):
             or (now - datetime.fromisoformat(data["holdings_at"])).total_seconds() > 600
         ):
             row["signal"] = {"action": "unavailable", "reason": "보유내역을 다시 조회하세요."}
-    return {**data, "connection": live_broker.status(), "items": items}
+    return {**data, "connection": live_broker.status(), "items": items, "alerts": alert_monitor.status()}
 
 
 @app.post("/api/live-watch/refresh")
