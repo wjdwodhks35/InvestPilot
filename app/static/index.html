@@ -29,14 +29,27 @@
 <div id="news-area" data-dashboard-view="뉴스와 매매 규칙" hidden><section class="card" aria-labelledby="market-events-title">
 <h2 id="market-events-title">주요 경제 일정</h2>
 <p id="market-events-note" class="muted" role="status">일정 확인 중 · 한국시간</p>
-<ul id="market-events"></ul>
+<div id="market-calendar" hidden>
+  <div class="market-calendar-nav">
+    <button type="button" id="market-month-prev" class="outlined" aria-label="이전 달">‹</button>
+    <strong id="market-month" aria-live="polite"></strong>
+    <button type="button" id="market-month-next" class="outlined" aria-label="다음 달">›</button>
+  </div>
+  <table class="market-month-grid" aria-labelledby="market-month">
+    <thead><tr><th scope="col">일</th><th scope="col">월</th><th scope="col">화</th><th scope="col">수</th><th scope="col">목</th><th scope="col">금</th><th scope="col">토</th></tr></thead>
+    <tbody id="market-month-days"></tbody>
+  </table>
+  <button id="market-month-all" class="outlined" type="button" hidden>이번 달 전체 일정</button>
+</div>
+<h3 id="market-events-label" aria-live="polite"></h3>
+<ul id="market-events" aria-labelledby="market-events-label"></ul>
 </section>
 <section class="card" aria-labelledby="market-news-title">
 <h2 id="market-news-title">주요 뉴스</h2>
 <button id="collect" class="outlined">뉴스 지금 수집</button>
 <div id="newslist"></div>
 </section>
-<div class="grid"><section class="card"><h2>뉴스 등록</h2><form id="news"><label>제목<input name="title" required maxlength="500"></label><label>원문 URL<input name="url" type="url"></label><button>키워드 분석</button></form></section><section class="card"><h2>매매 규칙</h2><form id="rules"></form></section></div><p class="muted">실제 시세 모드에서는 기본 모의투자의 자동 손절·급등률 규칙을 평가하지 않습니다. <a href="/docs">API 문서</a></p></div></main><script src="/static/charts.js"></script><script src="/static/fx.js"></script><script src="/static/portfolio.js"></script><script src="/static/market-news.js"></script><script>
+<div class="grid"><section class="card"><h2>뉴스 등록</h2><form id="news"><label>제목<input name="title" required maxlength="500"></label><label>원문 URL<input name="url" type="url"></label><button>키워드 분석</button></form></section><section class="card"><h2>매매 규칙</h2><form id="rules"></form></section></div><p class="muted">실제 시세 모드에서는 기본 모의투자의 자동 손절·급등률 규칙을 평가하지 않습니다. <a href="/docs">API 문서</a></p></div></main><script src="/static/charts.js"></script><script src="/static/fx.js"></script><script src="/static/portfolio.js"></script><script src="/static/market-news.js?v=event-calendar"></script><script>
 let state; const $=id=>document.getElementById(id), money=n=>n==null?'—':n.toLocaleString('ko-KR');
 const fields={take_profit:'목표수익률 (%)',stop_loss:'손절 폭 (%)',trailing_stop:'고점 대비 하락 (%)',trailing_activation:'트레일링 활성 수익률 (%)',max_order:'주문당 최대 금액 (원)',daily_buy_limit:'일일 매수 한도 (원)',surge_limit:'급등 매수 차단 (%)'};
 async function api(path,method='GET',data){const r=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined}); const v=await r.json();if(!r.ok)throw Error(typeof v.detail==='string'?v.detail:JSON.stringify(v.detail));return v}

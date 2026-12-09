@@ -9,6 +9,27 @@ window.marketNews = (() => {
         weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
     });
 
+    const calendar = document.getElementById("market-calendar");
+    const monthLabel = document.getElementById("market-month");
+    const monthDays = document.getElementById("market-month-days");
+    const monthPrevious = document.getElementById("market-month-prev");
+    const monthNext = document.getElementById("market-month-next");
+    const monthAll = document.getElementById("market-month-all");
+    const eventLabel = document.getElementById("market-events-label");
+    const koreaDate = new Intl.DateTimeFormat("sv-SE", {
+        timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit",
+    });
+    const today = koreaDate.format(new Date());
+    const months = month => {
+        const [year, number] = month.split("-").map(Number);
+        return year * 12 + number - 1;
+    };
+    const initialMonth = months(today.slice(0, 7));
+    let shownMonth = initialMonth;
+    let lastMonth = initialMonth;
+    let selectedDay = null;
+    const eventsByDay = new Map();
+
     function element(tag, text, className) {
         const node = document.createElement(tag);
         node.textContent = text;
@@ -24,19 +45,94 @@ window.marketNews = (() => {
         return node;
     }
 
+    function showEvents() {
+        const visible = selectedDay
+            ? eventsByDay.get(selectedDay) ?? []
+            : [...eventsByDay].filter(([day]) => months(day.slice(0, 7)) === shownMonth).flatMap(([, events]) => events);
+        eventLabel.textContent = selectedDay
+            ? `${Number(selectedDay.slice(5, 7))}월 ${Number(selectedDay.slice(8))}일 일정` : "이번 달 일정";
+        monthAll.hidden = !selectedDay;
+        for (const button of monthDays.querySelectorAll("button")) {
+            button.setAttribute("aria-pressed", button.dataset.day === selectedDay);
+        }
+        eventList.replaceChildren(...visible.map(event => {
+            const status = event.upcoming ? "예정" : "예정 시각 경과";
+            const row = document.createElement("li");
+            row.append(element("small", `${date.format(new Date(event.at))} · ${status}`),
+                element("h3", event.title), element("p", event.summary), link(event.url, event.source));
+            return row;
+        }));
+        if (!visible.length) eventList.append(element("li", "등록된 일정이 없습니다.", "muted"));
+    }
+
+    function renderMonth() {
+        const year = Math.floor(shownMonth / 12);
+        const month = shownMonth % 12;
+        monthLabel.textContent = `${year}년 ${month + 1}월`;
+        monthPrevious.disabled = shownMonth <= initialMonth;
+        monthNext.disabled = shownMonth >= lastMonth;
+        const firstWeekday = new Date(Date.UTC(year, month, 1)).getUTCDay();
+        const days = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+        monthDays.replaceChildren();
+        for (let start = 1 - firstWeekday; start <= days; start += 7) {
+            const row = document.createElement("tr");
+            for (let offset = 0; offset < 7; offset++) {
+                const day = start + offset;
+                const cell = document.createElement("td");
+                if (day >= 1 && day <= days) {
+                    const key = new Date(Date.UTC(year, month, day)).toISOString().slice(0, 10);
+                    const count = eventsByDay.get(key)?.length ?? 0;
+                    if (count) {
+                        const button = element("button", String(day), "market-event-day");
+                        button.type = "button";
+                        button.dataset.day = key;
+                        button.setAttribute("aria-label", `${month + 1}월 ${day}일 일정 ${count}건`);
+                        button.onclick = () => {
+                            selectedDay = key;
+                            showEvents();
+                        };
+                        cell.append(button);
+                    } else {
+                        cell.textContent = day;
+                    }
+                    if (key === today) {
+                        cell.classList.add("market-today");
+                        cell.setAttribute("aria-current", "date");
+                    }
+                }
+                row.append(cell);
+            }
+            monthDays.append(row);
+        }
+        showEvents();
+    }
+
+    function stepMonth(step) {
+        shownMonth += step;
+        selectedDay = null;
+        renderMonth();
+    }
+    monthPrevious.onclick = () => stepMonth(-1);
+    monthNext.onclick = () => stepMonth(1);
+    monthAll.onclick = () => {
+        selectedDay = null;
+        showEvents();
+    };
+
     async function loadEvents() {
         try {
             const response = await fetch("/api/market-events", {cache: "no-store"});
             if (!response.ok) throw Error();
             const events = await response.json();
-            eventNote.textContent = events.length ? "한국시간 · 공식 발표 일정" : "등록된 예정 일정이 없습니다.";
-            eventList.replaceChildren(...events.map(event => {
-                const status = event.upcoming ? "예정" : "예정 시각 경과";
-                const row = document.createElement("li");
-                row.append(element("small", `${date.format(new Date(event.at))} · ${status}`),
-                    element("h3", event.title), element("p", event.summary), link(event.url, event.source));
-                return row;
-            }));
+            for (const event of events) {
+                const day = koreaDate.format(new Date(event.at));
+                if (!eventsByDay.has(day)) eventsByDay.set(day, []);
+                eventsByDay.get(day).push(event);
+                lastMonth = Math.max(lastMonth, months(day.slice(0, 7)));
+            }
+            eventNote.textContent = "한국시간 · 파란 날짜를 누르면 해당 일정이 표시됩니다.";
+            calendar.hidden = false;
+            renderMonth();
         } catch {
             eventNote.textContent = "주요 일정을 불러오지 못했습니다.";
         }
