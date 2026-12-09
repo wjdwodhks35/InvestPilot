@@ -47,3 +47,22 @@
   color: #dfebff;
   font-weight: 600;
 }
+
+#market-events { list-style: none; padding: 0; margin: 0; }
+#market-events li, #newslist article { padding-block: .8rem; border-top: 1px solid var(--line); }
+#market-events li h3, #newslist article h3 { margin: .2rem 0; }
+#market-events li p, #newslist article p { margin: .3rem 0; overflow-wrap: anywhere; }
+#newslist article button { margin-inline-start: .75rem; }
+
+#market-calendar { max-width: 36rem; margin-block: .75rem 1rem; }
+.market-calendar-nav { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.market-calendar-nav button { margin-block: 0; min-width: 44px; min-height: 44px; }
+.workspace .market-month-grid { width: 100%; min-width: 0; margin-block: .5rem; table-layout: fixed; }
+.workspace .market-month-grid th,
+.workspace .market-month-grid td { text-align: center; padding: .1rem; border: 0; height: 44px; }
+.workspace .market-month-grid .market-event-day {
+  margin: 0; width: min(100%, 44px); min-height: 44px; padding: 0; border: 1px solid #557fc2;
+  border-radius: 8px; background: #213457; color: #dfebff; font-weight: 700;
+}
+.workspace .market-month-grid .market-event-day[aria-pressed="true"] { background: #386cf0; color: #fff; }
+.market-today { text-decoration: underline; text-underline-offset: .2em; }

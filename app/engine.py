@@ -34,6 +34,7 @@ class Engine:
             CREATE TABLE IF NOT EXISTS market_quotes(symbol TEXT PRIMARY KEY,price INTEGER,at TEXT);
             CREATE TABLE IF NOT EXISTS market_history(id INTEGER PRIMARY KEY,symbol TEXT,price INTEGER,at TEXT);
             CREATE TABLE IF NOT EXISTS news_metadata(id TEXT PRIMARY KEY,source TEXT,published_at TEXT);
+            CREATE TABLE IF NOT EXISTS news_briefs(id TEXT PRIMARY KEY,summary TEXT NOT NULL);
             ''')
             for key, value in [('cash', 1000000), ('rules', DEFAULT_RULES), ('price_source','manual'), ('categories',{})]:
                 c.execute('INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO NOTHING', (key, json.dumps(value)))
@@ -61,7 +62,7 @@ class Engine:
                 cash=self.setting(c, 'cash'), rules=self.setting(c, 'rules'),
                 positions=positions, quotes=[dict(x) for x in c.execute('SELECT * FROM quotes')],
                 orders=[dict(x) for x in c.execute('SELECT * FROM orders ORDER BY at DESC LIMIT 100')],
-                news=[dict(x) for x in c.execute('SELECT n.*,m.source,m.published_at FROM news n LEFT JOIN news_metadata m USING(id) ORDER BY n.at DESC LIMIT 50')],
+                news=[dict(x) for x in c.execute('SELECT n.*,m.source,m.published_at,b.summary AS feed_summary FROM news n LEFT JOIN news_metadata m USING(id) LEFT JOIN news_briefs b USING(id) ORDER BY COALESCE(m.published_at,n.at) DESC,n.id LIMIT 50')],
                 watchlist=[dict(symbol=s, name=n, theme=t) for s,n,t in WATCHLIST])
 
     def _order(self, symbol, side, qty, request_id, reason='수동 가상 주문'):
@@ -157,15 +158,20 @@ class Engine:
     def ingest_news(self, item):
         with self.db() as c:
             exists=c.execute('SELECT 1 FROM news WHERE id=?',(item['id'],)).fetchone()
-        if exists: return False
-        self.news(item['id'],item['title'],item['url'],'')
+        if not exists:
+            self.news(item['id'],item['title'],item['url'],'')
         with self.db() as c:
             c.execute('INSERT INTO news_metadata VALUES (?,?,?) ON CONFLICT(id) DO NOTHING',(item['id'],item['source'],item['published_at']))
-        return True
+            if item.get('summary'):
+                c.execute(
+                    'INSERT INTO news_briefs VALUES (?,?) ON CONFLICT(id) DO UPDATE SET summary=excluded.summary',
+                    (item['id'], item['summary']),
+                )
+        return not exists
 
     def get_news(self, news_id):
         with self.db() as c:
-            row=c.execute('SELECT * FROM news WHERE id=?',(news_id,)).fetchone()
+            row=c.execute('SELECT n.*,b.summary AS feed_summary FROM news n LEFT JOIN news_briefs b USING(id) WHERE n.id=?',(news_id,)).fetchone()
             return dict(row) if row else None
 
     def save_analysis(self, news_id, analysis):

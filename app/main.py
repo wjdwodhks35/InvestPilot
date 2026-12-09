@@ -19,6 +19,7 @@ from app.settings import SettingsStore, apply_config, create_settings_router, Br
 from app.broker import TossBroker
 from app.integrations import NewsService, analyze, news_id
 from app.collection import Collector
+from app.market_calendar import market_events
 from app.live_watch import WatchRule, save_rule
 from app.watch_market import WATCH_REFRESH_SECONDS, refresh_watch
 
@@ -169,6 +170,11 @@ def rules(r:Rules):
     return r
 @app.post('/api/news')
 def news(n:News): return engine.news(news_id(n.title,n.url),n.title,n.url,n.symbol)
+
+@app.get('/api/market-events')
+def upcoming_market_events():
+    return market_events(datetime.now(timezone.utc))
+
 
 @app.get('/api/integrations')
 def integrations(request:Request): return {**news_service.status(),'broker':broker_accounts.get(request_user(request))['broker'].status()}
