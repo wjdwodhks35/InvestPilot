@@ -36,7 +36,7 @@ def timestamp(value):
         return None
 
 
-def position_level(response, price, currency, now):
+def completed_daily_bars(response, currency, now):
     """Use prior completed daily bars. Today is excluded even after market close."""
     local_date = now.astimezone(KST if currency == "KRW" else US_ZONE).date()
     by_date = {}
@@ -50,6 +50,11 @@ def position_level(response, price, currency, now):
         low, high, close = (amount(row.get(key)) for key in ("lowPrice", "highPrice", "closePrice"))
         if low and high and close and low <= close <= high:
             by_date[day] = (low, high, close)
+    return by_date
+
+
+def position_level(response, price, currency, now):
+    by_date = completed_daily_bars(response, currency, now)
     days = sorted(by_date)[-60:]
     if not days:
         return None

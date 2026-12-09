@@ -86,7 +86,7 @@
 .watch-buy-heading > h3 { margin: 0; }
 .watch-buy-heading .chip { background: #e3e3e3; color: #262626; }
 #sell-setup { margin-top: 1.25rem; }
-#sell-setup .watch-entry-field, #sell-setup .watch-card > details { display: none; }
+#sell-setup .watch-entry-field, #sell-setup .watch-card > details:not(.watch-context) { display: none; }
 #sell-setup .watch-form { align-items: end; }
 
 .workspace .watch-switch button { font-size: .875rem; }
@@ -122,3 +122,18 @@
 .watch-assessment[data-status="risk"] { border-color: #202020; }
 .watch-assessment[data-status="risk"] .chip { background: #202020; color: #fff; }
 .watch-assessment[data-status="caution"] .chip { border: 1px solid #525252; }
+
+.watch-context {
+  margin-block: .75rem;
+  padding: .75rem;
+  border: 1px solid #bdbdbd;
+  border-radius: 10px;
+}
+.watch-context summary { cursor: pointer; min-height: 26px; font-weight: 650; }
+.watch-context :is(p, small, a) { overflow-wrap: anywhere; }
+.watch-context p { margin-block: .4rem; }
+.watch-context p:empty, .watch-context ul:empty { display: none; }
+.watch-context table { width: 100%; margin-block: .45rem; font-variant-numeric: tabular-nums; }
+.watch-context :is(th, td) { padding: .35rem .2rem; font-size: .8rem; text-align: right; border-bottom: 1px solid #d4d4d4; }
+.watch-context th:first-child { text-align: left; }
+.watch-context li small { display: block; }

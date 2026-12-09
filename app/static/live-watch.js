@@ -88,6 +88,11 @@ function makeCard(item) {
     form.hidden = !item.stream_supported;
     field("name").textContent = item.name;
     field("symbol").textContent = item.symbol;
+    const card = {node, field};
+    const context = field("holding-context");
+    context.addEventListener("toggle", () => {
+        if (context.open && !context.hidden) loadHoldingContext(card, item.symbol);
+    });
     form.elements.entry.value = item.rule.entry ?? "";
     form.elements.exit.value = item.rule.exit ?? "";
     field("sell-apply").addEventListener("click", () => {
@@ -120,7 +125,75 @@ function makeCard(item) {
             button.disabled = false;
         }
     });
-    return {node, field};
+    return card;
+}
+
+function renderHoldingContext(field, {sector, filings}) {
+    const windows = sector.windows ?? [];
+    const allBelow = windows.length && windows.every(row => row.excess < 0);
+    const allAbove = windows.length && windows.every(row => row.excess > 0);
+    const trend = allBelow ? "업종 표본 대비 약세" : allAbove ? "업종 표본 대비 강세" : "기간별 성과 혼조";
+    field("sector-note").textContent = [sector.name, sector.reason || trend].filter(Boolean).join(" · ");
+    field("sector-table").hidden = !windows.length;
+    field("sector-rows").replaceChildren(...windows.map(row => {
+        const tr = document.createElement("tr");
+        const heading = document.createElement("th");
+        heading.scope = "row";
+        heading.textContent = `${row.sessions}거래일`;
+        tr.append(heading);
+        for (const value of [percent(row.stock), percent(row.industry), percent(row.excess).replace("%", "%p")]) {
+            const cell = document.createElement("td");
+            cell.textContent = value;
+            tr.append(cell);
+        }
+        return tr;
+    }));
+    field("sector-basis").textContent = windows.length
+        ? `${sector.as_of} 종가 기준 · KRX KIND 업종 분류 · 토스 수정주가 · 시총 상위 표본 동일가중 (${sector.peers.length}종목: ${sector.peers.map(peer => peer.name).join(", ")})`
+        : "";
+
+    const records = filings.items ?? [];
+    field("filing-note").textContent = filings.reason || (records.length
+        ? `KRX KIND · 최신 ${records.length}건 · ${time.format(new Date(filings.checked_at))} 조회`
+        : `KRX KIND · 최근 30일 조회 결과 없음 · ${time.format(new Date(filings.checked_at))} 조회`);
+    field("filing-list").replaceChildren(...records.map(record => {
+        const li = document.createElement("li");
+        const link = document.createElement("a");
+        link.href = record.url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = record.title;
+        const date = document.createElement("small");
+        date.textContent = time.format(new Date(record.published_at));
+        li.append(link, date);
+        return li;
+    }));
+}
+
+async function loadHoldingContext(card, symbol) {
+    if (card.contextLoading || Date.now() - (card.contextCheckedAt ?? 0) < 300000) return;
+    const {field} = card;
+    card.contextLoading = true;
+    field("context-status").textContent = "업종 비교와 공시를 조회하고 있습니다.";
+    field("context-results").hidden = true;
+    try {
+        const response = await fetch(`/api/live-watch/holdings/${encodeURIComponent(symbol)}/context`, {
+            cache: "no-store", signal: AbortSignal.timeout(27000),
+        });
+        if (!response.ok) {
+            throw Error(response.status === 409 ? "보유종목을 갱신한 뒤 다시 열어주세요." : "업종·공시를 조회하지 못했습니다.");
+        }
+        const result = await response.json();
+        renderHoldingContext(field, result);
+        if (result.sector.windows || result.filings.items) card.contextCheckedAt = Date.now();
+        field("context-results").hidden = false;
+        field("context-status").textContent = "";
+    } catch (error) {
+        field("context-status").textContent = error.name === "TimeoutError"
+            ? "업종·공시 조회가 지연됐습니다. 잠시 후 다시 열어주세요." : error.message;
+    } finally {
+        card.contextLoading = false;
+    }
 }
 
 function renderAssessment(field, assessment) {
@@ -145,6 +218,7 @@ function render(item) {
         ? `${item.fresh ? "실시간 체결" : "조회 시세"} · ${time.format(new Date(item.at))}`
         : item.price == null ? "시세 대기" : "계좌 조회 가격";
     field("account").hidden = item.group !== "holding";
+    field("holding-context").hidden = item.group !== "holding";
     renderAssessment(field, item.holding_assessment);
     field("pnl").textContent = item.average == null ? "평단 확인 필요"
         : `${percent(item.return_pct)} · 평단 ${formatPrice(item.average, item.currency)} · ${item.quantity}주`;
