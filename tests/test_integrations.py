@@ -58,3 +58,36 @@ class IntegrationTests(unittest.TestCase):
             with ThreadPoolExecutor(2) as pool:list(pool.map(lambda _:e.quote('053800',9000,0),range(2)))
             self.assertEqual(len(e.snapshot()['orders']),2)
             self.assertEqual(len(e.history('053800')),3)
+
+
+def test_feed_summary_backfills_without_replacing_analysis(tmp_path):
+    from app.engine import Engine
+
+    engine = Engine(tmp_path / "briefs.db")
+    body = b"""<rss><channel><item>
+        <title>Policy update</title><link>https://example.com/story</link>
+        <description><![CDATA[<p>Rates were unchanged.</p><script>discard</script>]]></description>
+    </item></channel></rss>"""
+    item = parse_feed(body, "https://example.com/feed")[0]
+    assert item["summary"] == "Rates were unchanged."
+    assert engine.ingest_news({**item, "summary": ""})
+    original = engine.get_news(item["id"])["analysis"]
+    assert not engine.ingest_news(item)
+    rows = engine.snapshot()["news"]
+    assert len(rows) == 1
+    assert rows[0]["feed_summary"] == "Rates were unchanged."
+    assert rows[0]["analysis"] == original
+
+
+def test_market_calendar_uses_eastern_time_and_filters_past_events():
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    from app.market_calendar import market_events
+
+    rows = market_events(datetime(2026, 12, 9, tzinfo=timezone.utc))
+    korea = ZoneInfo("Asia/Seoul")
+    event = datetime.fromisoformat(rows[0]["at"]).astimezone(korea)
+    assert rows[0]["title"] == "FOMC 금리 결정"
+    assert event.isoformat() == "2026-12-10T04:00:00+09:00"
+    assert market_events(datetime(2026, 12, 11, 20, tzinfo=timezone.utc))[0]["source"] == "미 경제분석국"
