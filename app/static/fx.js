@@ -8,7 +8,7 @@
     const points=state.history.filter(row=>Date.parse(row.observed_at)>=from);
     get('fx-detail').textContent=state.latest ? '1 USD = '+format(state.latest.rate)+' KRW · '+(state.latest.valid?'유효한 참고 환율':'유효기한 지난 조회값') : '아직 조회한 환율이 없습니다.';
     get('fx-chart-caption').textContent=points.length+'개 관측 · '+(state.note||'조회 기록만 표시합니다.');
-    window.investpilotCharts.line(svg,{title:'USD/KRW 환율 · 1달러당 원화 · 한국시간',points:points.map(row=>({x:Date.parse(row.observed_at),y:row.rate==null?NaN:Number(row.rate)})),yLabel:'환율 (원 / 1 USD)',tooltipUnit:'원 / 1 USD',formatY:format,color:'#8db4ff'});
+    window.investpilotCharts.line(svg,{title:'USD/KRW 환율 · 1달러당 원화 · 한국시간',points:points.map(row=>({x:Date.parse(row.observed_at),y:row.rate==null?NaN:Number(row.rate)})),yLabel:'환율 (원 / 1 USD)',tooltipUnit:'원 / 1 USD',formatY:format,color:'#202020'});
 
   }
   window.fxView={async refresh(){

@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>InvestPilot · 실시간 판단</title>
-  <link rel="stylesheet" href="/static/material.css">
-  <link rel="stylesheet" href="/static/workspace.css">
-  <link rel="stylesheet" href="/static/live-watch.css?v=sell-setup">
+  <link rel="stylesheet" href="/static/material.css?v=monochrome">
+  <link rel="stylesheet" href="/static/workspace.css?v=monochrome">
+  <link rel="stylesheet" href="/static/live-watch.css?v=monochrome">
 </head>
 <body>
 <main>
@@ -20,6 +20,7 @@
   </nav>
   <header class="hero compact-hero watch-hero">
     <div><h1>실시간 매매 판단</h1><p>토스 보유종목과 국내 거래대금 상위 종목에서 추린 후보를 함께 봅니다.</p></div>
+    <a class="watch-news-link" href="/#news-area">뉴스·일정</a>
   </header>
   <div class="watch-switch" role="group" aria-label="종목 목록">
     <button type="button" aria-controls="watch-buy-panel" aria-pressed="true">매수 후보</button>
@@ -117,6 +118,7 @@
   </article>
 </template>
 <script src="/static/live-watch.js?v=sell-setup" defer></script>
+<script src="/static/workspace.js?v=monochrome" defer></script>
 <script src="/static/auth.js" defer></script>
 </body>
 </html>
