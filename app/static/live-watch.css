@@ -81,3 +81,10 @@
 }
 .watch-buy-range h3 { margin: 0; font-size: .875rem; }
 .watch-buy-range strong { font-size: clamp(1.05rem, 4vw, 1.35rem); font-variant-numeric: tabular-nums; }
+
+.watch-buy-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .35rem .65rem; }
+.watch-buy-heading > h3 { margin: 0; }
+.watch-buy-heading .chip { background: #d7efe4; color: #164c3b; }
+#sell-setup { margin-top: 1.25rem; }
+#sell-setup .watch-entry-field, #sell-setup .watch-card > details { display: none; }
+#sell-setup .watch-form { align-items: end; }
