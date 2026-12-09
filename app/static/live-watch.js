@@ -8,6 +8,9 @@ const groups = {
     buy: document.getElementById("watch-buy-signals"),
 };
 const sellList = document.getElementById("watch-sell");
+const sellSetup = document.getElementById("sell-setup");
+const sellHoldingsSlot = document.getElementById("sell-holdings-slot");
+const holdingSlot = document.getElementById("holding-slot");
 const sellNote = document.getElementById("sell-note");
 const status = document.getElementById("watch-status");
 const buyNote = document.getElementById("buy-note");
@@ -15,6 +18,7 @@ const observation = document.getElementById("watch-observation");
 const switches = [...document.querySelectorAll(".watch-switch button")];
 const errorBox = document.getElementById("watch-error");
 const refreshButton = document.getElementById("watch-refresh");
+const levels = ["발", "무릎", "허리", "어깨", "머리"];
 const labels = {buy: "매수 검토", reduce: "비중 축소 검토", hold: "보유 관찰", wait: "관망", unavailable: "판단 보류"};
 const time = new Intl.DateTimeFormat("ko-KR", {
     timeZone: "Asia/Seoul", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
@@ -24,6 +28,8 @@ const formatPrice = (value, currency) => value == null ? "—"
 const percent = value => value == null ? "—" : `${value > 0 ? "+" : ""}${value.toFixed(1)}%`;
 
 function showPanel(id) {
+    const slot = id === "watch-sell-panel" ? sellHoldingsSlot : holdingSlot;
+    if (groups.holding.parentElement !== slot) slot.append(groups.holding);
     for (const button of switches) {
         const panel = document.getElementById(button.getAttribute("aria-controls"));
         const selected = panel.id === id;
@@ -81,12 +87,14 @@ function makeCard(item) {
         const button = form.querySelector("button");
         button.disabled = true;
         try {
+            const entry = form.elements.entry.value ? form.elements.entry.valueAsNumber : null;
+            const exit = form.elements.exit.value ? form.elements.exit.valueAsNumber : null;
+            if (entry != null && exit != null && exit >= entry) {
+                throw Error(`매도 검토 기준가는 매수 신호 기준가(${formatPrice(entry, item.currency)})보다 낮아야 합니다. 두 가격은 내 보유 탭에서 수정할 수 있습니다.`);
+            }
             const response = await fetch(`/api/live-watch/${item.symbol}`, {
                 method: "PUT", headers: {"Content-Type": "application/json"},
-                body: JSON.stringify({
-                    entry: form.elements.entry.value ? form.elements.entry.valueAsNumber : null,
-                    exit: form.elements.exit.value ? form.elements.exit.valueAsNumber : null,
-                }),
+                body: JSON.stringify({entry, exit}),
             });
             if (!response.ok) throw Error("기준을 저장하지 못했습니다. 가격과 로그인 상태를 확인하세요.");
             field("message").textContent = "기준을 저장했습니다. 완료된 구간이 쌓이면 다시 판단합니다.";
@@ -120,6 +128,8 @@ function render(item) {
         : "계산 가능한 가격 범위 없음";
     field("buy-basis").textContent = buyRange ? `20일선 기준 · ${level.as_of}` : "";
     const range = level?.range_percent;
+    const position = Number.isFinite(range) ? levels[Math.min(4, Math.max(0, Math.floor(range / 20)))] : null;
+    field("buy-position").textContent = position ? `기술적 위치 · ${position}` : "기술적 위치 · 계산 대기";
     const label = range == null ? "위치 계산 전"
         : range > 100 ? "최근 고점 위" : range < 0 ? "최근 저점 아래"
         : range >= 67 ? "상단" : range >= 33 ? "중간" : "하단";
@@ -129,9 +139,12 @@ function render(item) {
     field("trend").title = level?.ma20 ? `20일선 ${formatPrice(level.ma20, item.currency)} · ${level.as_of} 기준` : "";
     field("selection").textContent = item.selection_reason || "";
     const {signal} = item;
-    if (field("action").textContent !== labels[signal.action]) field("action").textContent = labels[signal.action];
+    const action = item.group === "holding" && item.stream_supported && item.rule.exit == null
+        ? "기준가 미설정" : labels[signal.action];
+    if (field("action").textContent !== action) field("action").textContent = action;
     field("action").dataset.action = signal.action;
-    field("reason").textContent = signal.reason;
+    field("reason").textContent = action === "기준가 미설정"
+        ? "매도 검토 기준가를 저장하면 장중 시세를 확인합니다." : signal.reason;
     field("bar").textContent = signal.at ? `${time.format(new Date(signal.at))} · ${formatPrice(signal.price, item.currency)}` : "";
     const history = item.history.slice(0, 8).map(row => {
         const li = document.createElement("li");
@@ -153,7 +166,9 @@ function setSellNote(message) {
 
 function renderSellReview(items, holdingsAt, hasHoldingError) {
     const holdings = items.filter(item => item.group === "holding");
-    const watching = holdings.filter(item => item.rule.exit != null);
+    sellSetup.hidden = hasHoldingError || !holdingsAt || holdings.length === 0;
+    const supported = holdings.filter(item => item.stream_supported);
+    const watching = supported.filter(item => item.rule.exit != null);
     const ready = watching.filter(item => item.fresh && item.signal.at && item.signal.action !== "unavailable");
     const signals = hasHoldingError || !holdingsAt ? [] : ready.filter(item => item.signal.action === "reduce");
     for (const [symbol, node] of sellCards) {
@@ -175,13 +190,14 @@ function renderSellReview(items, holdingsAt, hasHoldingError) {
         field("reason").textContent = item.signal.reason;
         field("time").textContent = `판단 시각 ${time.format(new Date(item.signal.at))} · 판단 가격 ${format(item.signal.price)}`;
         field("price").textContent = format(item.price);
-        field("position").textContent = `평단 대비 ${percent(item.return_pct)} · 축소 기준 ${format(item.rule.exit)}`;
+        field("position").textContent = `평단 대비 ${percent(item.return_pct)} · 매도 검토 기준가 ${format(item.rule.exit)}`;
         field("holding").href = `#watch-${item.symbol}`;
     }
 
     if (hasHoldingError || !holdingsAt) setSellNote("보유내역을 조회하면 매도 검토 종목이 표시됩니다.");
     else if (!holdings.length) setSellNote("현재 조회된 보유종목이 없습니다.");
-    else if (!watching.length) setSellNote("보유종목 카드에서 축소 확인 가격을 설정하면 매도 검토를 시작합니다.");
+    else if (!supported.length) setSellNote("현재 보유종목 중 실시간 매도 검토를 지원하는 종목이 없습니다.");
+    else if (!watching.length) setSellNote("아래 보유종목에서 매도 검토 기준가를 먼저 저장하세요.");
     else if (!ready.length) setSellNote("판단에 필요한 최근 5분 시세를 기다리고 있습니다.");
     else if (!signals.length) setSellNote("판단 가능한 보유종목 중 축소 기준에 도달한 종목이 없습니다.");
     else setSellNote(`축소 기준에 도달한 보유종목 ${signals.length}개`);

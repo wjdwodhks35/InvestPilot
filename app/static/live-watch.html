@@ -6,7 +6,7 @@
   <title>InvestPilot · 실시간 판단</title>
   <link rel="stylesheet" href="/static/material.css">
   <link rel="stylesheet" href="/static/workspace.css">
-  <link rel="stylesheet" href="/static/live-watch.css?v=buy-range">
+  <link rel="stylesheet" href="/static/live-watch.css?v=sell-setup">
 </head>
 <body>
 <main>
@@ -44,17 +44,24 @@
   </section>
   <section id="watch-sell-panel" class="watch-panel" aria-labelledby="sell-title" hidden>
     <h2 id="sell-title">매도 검토</h2>
+    <p>아래 보유종목에 <strong>매도 검토 기준가</strong>를 입력하고 저장하세요. 장중 5분봉 종가가 기준가 이하로 마감하면 상단에 표시됩니다. 실제 주문은 전송되지 않습니다.</p>
+    <h3>매도 검토 신호</h3>
     <p id="sell-note" role="status">보유종목과 시세를 확인하는 중입니다.</p>
     <ul id="watch-sell" class="watch-sell-list"></ul>
+    <div id="sell-setup" hidden>
+      <h3>보유종목 기준가 설정</h3>
+      <div id="sell-holdings-slot"></div>
+    </div>
   </section>
   <section id="watch-holding-panel" class="watch-panel" aria-labelledby="holdings-title" hidden>
     <h2 id="holdings-title">내 토스 보유종목</h2>
     <p id="holding-note">연결된 토스 계좌에서 가져옵니다.</p>
-    <div id="watch-holdings" class="watch-grid"></div>
+    <div id="holding-slot"><div id="watch-holdings" class="watch-grid"></div></div>
   </section>
   <details class="quiet-details watch-help">
     <summary>판단 기준</summary>
-    <p>매수 신호는 후보의 5분봉 종가가 설정한 매수 확인 가격을 상향 돌파할 때 표시됩니다. 매도 검토는 토스 보유종목의 5분봉 종가가 설정한 축소 확인 가격 이하일 때 표시됩니다.</p>
+    <p>매수 신호는 후보의 5분봉 종가가 설정한 매수 확인 가격을 상향 돌파할 때 표시됩니다. 매도 검토는 토스 보유종목의 5분봉 종가가 설정한 매도 검토 기준가 이하일 때 표시됩니다.</p>
+    <p>매수 후보의 기술적 위치는 최근 최대 60거래일의 저점~고점을 다섯 구간으로 나눈 값입니다. 낮은 순서대로 발·무릎·허리·어깨·머리로 표시합니다.</p>
     <p>한국 시간 평일 09:00~15:30의 체결을 관찰합니다. 연결 시작·재연결 직후의 부분 봉은 제외합니다. 기준은 직접 설정합니다. 국내 숫자 6자리 종목은 실시간 판단을 제공하고, 그 외 종목은 조회 현재가와 일봉을 표시합니다.</p>
   </details>
 </main>
@@ -68,7 +75,7 @@
     <div class="watch-sell-prices">
       <strong data-sell="price"></strong>
       <small data-sell="position"></small>
-      <a data-sell="holding">설정한 축소 기준 보기</a>
+      <a data-sell="holding">기준가 수정</a>
     </div>
   </li>
 </template>
@@ -79,7 +86,10 @@
       <div class="watch-price"><strong data-field="price"></strong><small data-field="time"></small></div>
     </header>
     <div data-field="buy-range" class="watch-buy-range" hidden>
-      <h3>매수 검토 가격 범위</h3>
+      <div class="watch-buy-heading">
+        <h3>매수 검토 가격 범위</h3>
+        <span class="chip" data-field="buy-position"></span>
+      </div>
       <strong data-field="buy-prices"></strong>
       <small data-field="buy-basis"></small>
     </div>
@@ -95,9 +105,9 @@
       <small data-field="bar"></small>
     </div>
     <form class="watch-form">
-      <label>매수 신호 기준가 (원)<input name="entry" type="number" min="1" max="100000000" step="1"></label>
-      <label>축소 확인 가격 (원)<input name="exit" type="number" min="1" max="100000000" step="1"></label>
-      <button type="submit" class="outlined">기준 저장</button>
+      <label class="watch-entry-field">매수 신호 기준가 (원)<input name="entry" type="number" min="1" max="100000000" step="1"></label>
+      <label>매도 검토 기준가 (원)<input name="exit" type="number" min="1" max="100000000" step="1"></label>
+      <button type="submit" class="outlined">기준가 저장</button>
       <p data-field="message" role="status"></p>
     </form>
     <details>
@@ -106,7 +116,7 @@
     </details>
   </article>
 </template>
-<script src="/static/live-watch.js?v=buy-range" defer></script>
+<script src="/static/live-watch.js?v=sell-setup" defer></script>
 <script src="/static/auth.js" defer></script>
 </body>
 </html>
