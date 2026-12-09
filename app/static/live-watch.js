@@ -150,6 +150,10 @@ function render(item) {
     field("sell-apply").hidden = !item.stream_supported;
     field("sell-price").textContent = sell ? formatPrice(sell.price, item.currency) : "";
     field("sell-basis").textContent = sell ? `${sell.basis} · ${sell.as_of} 일봉 기준 · 참고용, 주문 아님` : "";
+    const target = item.group === "holding" ? item.sell_target_price : null;
+    field("target-range").hidden = !target;
+    field("target-price").textContent = target ? formatPrice(target.price, item.currency) : "";
+    field("target-basis").textContent = target ? `${target.basis} · ${target.as_of} 일봉 기준 · 참고용, 주문 아님` : "";
     const range = level?.range_percent;
     const position = Number.isFinite(range) ? levels[Math.min(4, Math.max(0, Math.floor(range / 20)))] : null;
     field("buy-position").textContent = position ? `기술적 위치 · ${position}` : "기술적 위치 · 계산 대기";
@@ -218,7 +222,7 @@ function renderSellReview(items, holdingsAt, hasHoldingError) {
         field("reason").textContent = item.signal.reason;
         field("time").textContent = `판단 시각 ${time.format(new Date(item.signal.at))} · 판단 가격 ${format(item.signal.price)}`;
         field("price").textContent = format(item.price);
-        const suggested = item.sell_review_price ? ` · 추천 ${format(item.sell_review_price.price)}` : "";
+        const suggested = item.sell_review_price ? ` · 하락 검토선 ${format(item.sell_review_price.price)}` : "";
         field("position").textContent = `평단 대비 ${percent(item.return_pct)} · 매도 검토 기준가 ${format(item.rule.exit)}${suggested}`;
         field("holding").href = `#watch-${item.symbol}`;
     }

@@ -115,6 +115,21 @@ def sell_review_price(row, now):
     return None
 
 
+TARGET_MIN_GAP = 0.02
+
+
+def sell_target_price(row, now):
+    """Reference take-profit level for a holding: the recent daily high, shown only
+    while the price is at least TARGET_MIN_GAP below it. A suggestion only; never an order."""
+    level, price = row.get("level"), row.get("price")
+    if not level or not price or (now.astimezone(KST).date() - date.fromisoformat(level["as_of"])).days > 7:
+        return None
+    high = level.get("high")
+    if not high or price > high * (1 - TARGET_MIN_GAP) or floor(high) < 1:
+        return None
+    return {"price": floor(high), "basis": f"최근 {level['sessions']}거래일 고점", "as_of": level["as_of"]}
+
+
 def select_candidates(rows, now):
     qualified = []
     for row in rows:
@@ -239,6 +254,7 @@ async def refresh_watch(broker, now):
     rows = [make(row, "holding") for row in positions.values()]
     for row in rows:
         row["sell_review_price"] = sell_review_price(row, now)
+        row["sell_target_price"] = sell_target_price(row, now)
     rows.extend(select_candidates([make(row, "candidate") for row in pool.values()], now))
     broker.set_watch_symbols([
         row["symbol"] for row in rows if row["currency"] == "KRW" and row["symbol"].isdigit()
