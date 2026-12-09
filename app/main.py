@@ -21,6 +21,8 @@ from app.integrations import NewsService, analyze, news_id
 from app.collection import Collector
 from app.market_calendar import market_events
 from app.live_watch import WatchRule, save_rule
+from app import real_orders
+import httpx
 from app.watch_market import WATCH_REFRESH_SECONDS, refresh_watch
 
 @asynccontextmanager
@@ -237,7 +239,10 @@ async def live_watch_status(request: Request):
             or (now - datetime.fromisoformat(data["holdings_at"])).total_seconds() > 600
         ):
             row["signal"] = {"action": "unavailable", "reason": "보유내역을 다시 조회하세요."}
-    return {**data, "connection": live_broker.status(), "items": items}
+    records = await asyncio.to_thread(real_orders.propose, engine, items, now)
+    settings, _ = await asyncio.to_thread(real_orders.load, engine)
+    orders = {"server_enabled": real_orders.server_enabled(), "settings": settings, "items": records[:30]}
+    return {**data, "connection": live_broker.status(), "items": items, "real_orders": orders}
 
 
 @app.post("/api/live-watch/refresh")
@@ -262,6 +267,45 @@ async def update_live_watch(symbol: str, rule: WatchRule, request: Request):
         raise HTTPException(404, "실시간 판단을 지원하는 보유종목 또는 후보를 선택하세요.")
     await asyncio.to_thread(save_rule, engine, symbol, rule, datetime.now(timezone.utc))
     return rule
+
+
+async def order_call(request, action, *args):
+    live_broker = broker_accounts.get(request_user(request))["broker"]
+    try:
+        return await action(live_broker, engine, *args, asyncio.to_thread)
+    except real_orders.OrderRefused as exc:
+        raise HTTPException(409, str(exc)) from None
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        raise HTTPException(502, "토스에서 주문 정보를 확인하지 못했습니다.") from None
+
+
+@app.put("/api/real-orders/settings")
+async def real_order_settings(settings: real_orders.RealOrderSettings):
+    return await asyncio.to_thread(real_orders.save_settings, engine, settings)
+
+
+@app.post("/api/real-orders/{proposal_id}/approve")
+async def approve_real_order(proposal_id: str, approval: real_orders.Approval, request: Request):
+    now = datetime.now(timezone.utc)
+    return await order_call(request, lambda b, e, run: real_orders.approve(b, e, proposal_id, approval, now, run))
+
+
+@app.post("/api/real-orders/{proposal_id}/refresh")
+async def refresh_real_order(proposal_id: str, request: Request):
+    return await order_call(request, real_orders.refresh, proposal_id)
+
+
+@app.post("/api/real-orders/{proposal_id}/cancel")
+async def cancel_real_order(proposal_id: str, request: Request):
+    return await order_call(request, real_orders.cancel, proposal_id)
+
+
+@app.post("/api/real-orders/{proposal_id}/dismiss")
+async def dismiss_real_order(proposal_id: str):
+    try:
+        return await asyncio.to_thread(real_orders.dismiss, engine, proposal_id)
+    except real_orders.OrderRefused as exc:
+        raise HTTPException(409, str(exc)) from None
 
 
 @app.get('/api/market/quotes')

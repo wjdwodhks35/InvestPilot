@@ -32,6 +32,25 @@
     <div class="watch-actions"><button id="watch-refresh" type="button" class="outlined">보유종목·후보 갱신</button><a href="/settings">토스 연결 설정</a></div>
   </section>
   <p id="watch-error" role="alert"></p>
+  <section id="real-orders" class="real-orders" aria-labelledby="real-orders-title" hidden>
+    <div class="real-orders-heading">
+      <h2 id="real-orders-title">실주문 승인</h2>
+      <span id="real-orders-state" class="chip"></span>
+    </div>
+    <p class="helper">매수 신호·매도 검토 신호가 뜨면 주문 제안을 만듭니다. <strong>승인을 눌러야만</strong> 토스로 지정가 주문을 보냅니다. 제안은 5분 뒤 만료되고, 정규장 09:00~15:20에만 승인할 수 있습니다.</p>
+    <p id="real-orders-message" role="status"></p>
+    <ul id="real-orders-proposals" class="real-orders-list"></ul>
+    <details class="quiet-details">
+      <summary>최근 실주문 · 설정</summary>
+      <ul id="real-orders-history" class="real-orders-list"></ul>
+      <form id="real-orders-settings" class="real-orders-settings">
+        <label class="real-orders-toggle"><input name="enabled" type="checkbox"> 이 계정에서 실주문 승인 모드 사용</label>
+        <label>주문당 한도 (원)<input name="per_order_krw" type="number" min="10000" max="5000000" step="10000" required></label>
+        <label>하루 매수 한도 (원)<input name="daily_buy_krw" type="number" min="10000" max="20000000" step="10000" required></label>
+        <button type="submit" class="outlined">설정 저장</button>
+      </form>
+    </details>
+  </section>
   <section id="watch-buy-panel" class="watch-panel" aria-labelledby="candidates-title">
     <h2 id="candidates-title">매수 후보</h2>
     <p id="candidate-note">국내 거래대금 상위 종목에서 후보를 확인하는 중입니다.</p>
@@ -45,7 +64,7 @@
   </section>
   <section id="watch-sell-panel" class="watch-panel" aria-labelledby="sell-title" hidden>
     <h2 id="sell-title">매도 검토</h2>
-    <p>아래 보유종목에 <strong>매도 검토 기준가</strong>를 입력하고 저장하세요. 장중 5분봉 종가가 기준가 이하로 마감하면 상단에 표시됩니다. 실제 주문은 전송되지 않습니다.</p>
+    <p>아래 보유종목에 <strong>매도 검토 기준가</strong>를 입력하고 저장하세요. 장중 5분봉 종가가 기준가 이하로 마감하면 상단에 표시됩니다. 실주문 승인 모드를 켠 경우에도 직접 승인한 주문만 전송됩니다.</p>
     <h3>매도 검토 신호</h3>
     <p id="sell-note" role="status">보유종목과 시세를 확인하는 중입니다.</p>
     <ul id="watch-sell" class="watch-sell-list"></ul>
@@ -132,7 +151,24 @@
     </details>
   </article>
 </template>
-<script src="/static/live-watch.js?v=sell-target" defer></script>
+<template id="real-order-item">
+  <li>
+    <div>
+      <h3 data-order="title"></h3>
+      <p data-order="detail"></p>
+      <small data-order="meta"></small>
+    </div>
+    <div class="real-orders-actions">
+      <label data-order="quantity-field">수량<input data-order="quantity" type="number" min="1" step="1"></label>
+      <button type="button" data-order="approve">승인하고 주문</button>
+      <button type="button" class="outlined" data-order="dismiss">거절</button>
+      <button type="button" class="outlined" data-order="refresh">상태 확인</button>
+      <button type="button" class="outlined" data-order="cancel">주문 취소</button>
+    </div>
+  </li>
+</template>
+<script src="/static/real-orders.js?v=1" defer></script>
+<script src="/static/live-watch.js?v=real-orders" defer></script>
 <script src="/static/workspace.js?v=monochrome" defer></script>
 <script src="/static/auth.js" defer></script>
 </body>

@@ -236,7 +236,8 @@ function renderSellReview(items, holdingsAt, hasHoldingError) {
     else setSellNote(`축소 기준에 도달한 보유종목 ${signals.length}개`);
 }
 
-function renderPage({connection, items, errors, at, holdings_at: holdingsAt}) {
+function renderPage({connection, items, errors, at, holdings_at: holdingsAt, real_orders: realOrders}) {
+    window.renderRealOrders?.(realOrders, () => requestMarket("GET"));
     const message = connection.connected ? "토스 실시간 연결됨"
         : connection.stream_enabled && connection.configured ? "토스 실시간 연결 대기 중" : "토스 실시간 시세 설정 필요";
     if (status.textContent !== message) status.textContent = message;
