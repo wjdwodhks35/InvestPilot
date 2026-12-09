@@ -23,8 +23,14 @@ const labels = {buy: "매수 검토", reduce: "비중 축소 검토", hold: "보
 const time = new Intl.DateTimeFormat("ko-KR", {
     timeZone: "Asia/Seoul", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
 });
-const formatPrice = (value, currency) => value == null ? "—"
-    : new Intl.NumberFormat("ko-KR", {style: "currency", currency}).format(value);
+const priceFormatters = new Map();
+function formatPrice(value, currency) {
+    if (value == null) return "—";
+    if (!priceFormatters.has(currency)) {
+        priceFormatters.set(currency, new Intl.NumberFormat("ko-KR", {style: "currency", currency}));
+    }
+    return priceFormatters.get(currency).format(value);
+}
 const percent = value => value == null ? "—" : `${value > 0 ? "+" : ""}${value.toFixed(1)}%`;
 
 function showPanel(id) {
@@ -110,7 +116,11 @@ function makeCard(item) {
 
 function render(item) {
     if (!cards.has(item.symbol)) cards.set(item.symbol, makeCard(item));
-    const {node, field} = cards.get(item.symbol);
+    const card = cards.get(item.symbol);
+    const {node, field} = card;
+    const key = JSON.stringify(item);
+    if (card.key === key) return node;
+    card.key = key;
     field("name").textContent = item.name;
     node.querySelector("form").hidden = !item.stream_supported;
     field("price").textContent = formatPrice(item.price, item.currency);
@@ -146,7 +156,11 @@ function render(item) {
     field("reason").textContent = action === "기준가 미설정"
         ? "매도 검토 기준가를 저장하면 장중 시세를 확인합니다." : signal.reason;
     field("bar").textContent = signal.at ? `${time.format(new Date(signal.at))} · ${formatPrice(signal.price, item.currency)}` : "";
-    const history = item.history.slice(0, 8).map(row => {
+    const recent = item.history.slice(0, 8);
+    const historyKey = JSON.stringify([item.currency, recent]);
+    if (card.historyKey === historyKey) return node;
+    card.historyKey = historyKey;
+    const history = recent.map(row => {
         const li = document.createElement("li");
         li.textContent = `${time.format(new Date(row.at))} · ${labels[row.action]} · ${formatPrice(row.price, item.currency)}`;
         return li;
@@ -171,8 +185,9 @@ function renderSellReview(items, holdingsAt, hasHoldingError) {
     const watching = supported.filter(item => item.rule.exit != null);
     const ready = watching.filter(item => item.fresh && item.signal.at && item.signal.action !== "unavailable");
     const signals = hasHoldingError || !holdingsAt ? [] : ready.filter(item => item.signal.action === "reduce");
+    const signalSymbols = new Set(signals.map(item => item.symbol));
     for (const [symbol, node] of sellCards) {
-        if (!signals.some(item => item.symbol === symbol)) {
+        if (!signalSymbols.has(symbol)) {
             node.remove();
             sellCards.delete(symbol);
         }
@@ -207,10 +222,17 @@ function renderPage({connection, items, errors, at, holdings_at: holdingsAt}) {
     const message = connection.connected ? "토스 실시간 연결됨"
         : connection.stream_enabled && connection.configured ? "토스 실시간 연결 대기 중" : "토스 실시간 시세 설정 필요";
     if (status.textContent !== message) status.textContent = message;
-    errorBox.textContent = Object.values(errors).join(" ");
+    const errorsText = Object.values(errors).join(" ");
+    if (errorBox.textContent !== errorsText) errorBox.textContent = errorsText;
     renderSellReview(items, holdingsAt, Boolean(errors.holdings));
+    const byGroup = {holding: [], candidate: [], buy: []};
+    const symbols = new Set();
+    for (const item of items) {
+        symbols.add(item.symbol);
+        byGroup[displayGroup(item)].push(item);
+    }
     for (const [symbol, {node}] of cards) {
-        if (!items.some(item => item.symbol === symbol)) {
+        if (!symbols.has(symbol)) {
             node.remove();
             cards.delete(symbol);
         }
@@ -218,7 +240,7 @@ function renderPage({connection, items, errors, at, holdings_at: holdingsAt}) {
     for (const [group, container] of Object.entries(groups)) {
         // Preserve focus and form values during frequent quote updates.
         let sibling = container.firstElementChild;
-        for (const item of items.filter(row => displayGroup(row) === group)) {
+        for (const item of byGroup[group]) {
             const node = render(item);
             if (node !== sibling) container.insertBefore(node, sibling);
             sibling = node.nextElementSibling;
@@ -261,7 +283,9 @@ async function requestMarket(method) {
         setBuyNote("시세를 다시 확인할 때까지 매수 신호를 보류합니다.");
         groups.candidate.prepend(...groups.buy.children);
         observation.hidden = groups.candidate.childElementCount === 0;
-        for (const {field} of cards.values()) {
+        for (const card of cards.values()) {
+            card.key = undefined;
+            const {field} = card;
             field("action").textContent = labels.unavailable;
             field("action").dataset.action = "unavailable";
             field("reason").textContent = "시세 상태를 다시 확인할 때까지 판단을 보류합니다.";
@@ -283,7 +307,18 @@ async function refreshMarket() {
         refreshButton.disabled = false;
     }
 }
+let polling = false;
+async function pollMarket() {
+    if (document.visibilityState !== "visible" || refreshing || polling) return;
+    polling = true;
+    try {
+        await requestMarket("GET");
+    } finally {
+        polling = false;
+    }
+}
 refreshButton.onclick = refreshMarket;
-requestMarket("GET");
-setInterval(() => { if (!refreshing) requestMarket("GET"); }, 4000);
+pollMarket();
+setInterval(pollMarket, 4000);
+document.addEventListener("visibilitychange", pollMarket);
 setInterval(() => { if (started && document.visibilityState === "visible") refreshMarket(); }, 125000);

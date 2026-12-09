@@ -52,14 +52,17 @@ class Engine:
     def snapshot(self):
         with self.db() as c:
             positions = []
-            source=self.setting(c,'price_source')
+            settings = {row['key']: json.loads(row['value']) for row in c.execute(
+                "SELECT key,value FROM settings WHERE key IN ('price_source','cash','rules')"
+            )}
+            source = settings['price_source']
             table='market_quotes' if source=='toss_live' else 'quotes'
             for row in c.execute(f'SELECT p.*,q.price,q.at FROM positions p LEFT JOIN {table} q USING(symbol)'):
                 p = dict(row)
                 p['return_pct'] = round((p['price'] * p['qty'] / p['cost'] - 1) * 100, 2) if p['price'] else None
                 positions.append(p)
             return dict(mode='paper', price_source=source, broker_connected=False,
-                cash=self.setting(c, 'cash'), rules=self.setting(c, 'rules'),
+                cash=settings['cash'], rules=settings['rules'],
                 positions=positions, quotes=[dict(x) for x in c.execute('SELECT * FROM quotes')],
                 orders=[dict(x) for x in c.execute('SELECT * FROM orders ORDER BY at DESC LIMIT 100')],
                 news=[dict(x) for x in c.execute('SELECT n.*,m.source,m.published_at,b.summary AS feed_summary FROM news n LEFT JOIN news_metadata m USING(id) LEFT JOIN news_briefs b USING(id) ORDER BY COALESCE(m.published_at,n.at) DESC,n.id LIMIT 50')],

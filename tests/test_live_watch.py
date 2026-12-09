@@ -166,3 +166,33 @@ def test_feature_routes_use_current_scoped_universe(tmp_path, monkeypatch):
         assert len(items) == 1
         assert items[0]["rule"]["entry"] == 63800
         assert items[0]["signal"]["action"] == "unavailable"
+
+
+def test_snapshot_batches_rules_and_handles_empty_universe(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    monkeypatch.delenv("INVESTPILOT_DATABASE_URL", raising=False)
+    engine = Engine(tmp_path / "watch-query-count.db")
+    original_db = engine.db
+    statements = []
+
+    @contextmanager
+    def traced_db():
+        with original_db() as connection:
+            connection.connection.set_trace_callback(statements.append)
+            yield connection
+
+    monkeypatch.setattr(engine, "db", traced_db)
+    watch = LiveWatch()
+    assert watch.snapshot(engine, False, START, []) == []
+    assert statements == []
+
+    universe = [{**ROW, "symbol": f"{index:06}"} for index in range(251)]
+    save_rule(engine, universe[-1]["symbol"], WatchRule(entry=100, exit=90), START)
+    statements.clear()
+
+    rows = watch.snapshot(engine, False, START, universe)
+    assert len(rows) == 251
+    assert rows[0]["rule"]["entry"] is None
+    assert rows[-1]["rule"]["entry"] == 100
+    assert sum(statement.startswith("SELECT key, value") for statement in statements) == 2

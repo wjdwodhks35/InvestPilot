@@ -136,55 +136,76 @@ class LiveWatch:
         state.signal = signal
 
     def snapshot(self, engine, connected, now, universe):
-        rows = []
+        if not universe:
+            return []
+        keys = list(dict.fromkeys(
+            f"live_watch_{kind}:{item['symbol']}"
+            for item in universe for kind in ("rule", "history")
+        ))
+        settings = {}
         with engine.db() as connection:
-            for item in universe:
-                symbol = item["symbol"]
-                held = item["group"] == "holding"
-                stored = read_setting(connection, f"live_watch_rule:{symbol}", None)
-                history = read_setting(connection, f"live_watch_history:{symbol}", [])
-                state = self.instruments.get(symbol)
-                age = (now - state.at).total_seconds() if state else float("inf")
-                fresh = connected and regular_hours(now) and -5 <= age <= 60
-                rule = {**(stored["rule"] if stored else WatchRule().model_dump()), "held": held}
-                signal = state.signal if fresh and state and stored else None
-                if signal and (signal["rule_at"] != stored["at"] or signal["held"] != held):
-                    signal = None
-                if signal is None:
-                    reason = "최근 60초 이내 실시간 체결이 없습니다."
-                    if not item.get("stream_supported", True):
-                        reason = "이 종목은 현재가와 일봉으로 확인할 수 있습니다."
-                    elif not regular_hours(now):
-                        reason = "정규장 시간 범위 밖입니다."
-                    if fresh:
-                        reason = (
-                            "보유 여부와 확인 가격을 설정하세요."
-                            if not stored
-                            else "설정 후 연속으로 완료된 5분봉을 수집하고 있습니다."
-                        )
-                    action = "wait" if fresh else "unavailable"
-                    signal = {"action": action, "reason": reason}
-                live_price = state.current.close if fresh else None
-                price = live_price or item["price"]
-                level = item["level"]
-                if level and price is not None and live_price is not None:
-                    low, high, average = level["low"], level["high"], level["ma20"]
-                    level = {
-                        **level,
-                        "range_percent": round((price - low) / (high - low) * 100, 1) if high > low else None,
-                        "distance20": round((price / average - 1) * 100, 2) if average else None,
-                    }
-                rows.append({
-                    **item,
-                    "price": price,
-                    "level": level,
-                    "return_pct": round((price / item["average"] - 1) * 100, 2) if price and item["average"] else None,
-                    "at": state.at.isoformat() if fresh else item["quote_at"],
-                    "fresh": fresh,
-                    "rule": rule,
-                    "signal": signal,
-                    "history": history,
-                })
+            # Keep each portable bound query below SQLite's older parameter limit.
+            for offset in range(0, len(keys), 500):
+                batch = keys[offset:offset + 500]
+                placeholders = ", ".join("?" for _ in batch)
+                settings.update(
+                    (row["key"], json.loads(row["value"]))
+                    for row in connection.execute(
+                        f"SELECT key, value FROM settings WHERE key IN ({placeholders})", batch
+                    )
+                )
+
+        rows = []
+        default_rule = WatchRule().model_dump()
+        in_regular_hours = regular_hours(now)
+        in_session = connected and in_regular_hours
+        for item in universe:
+            symbol = item["symbol"]
+            held = item["group"] == "holding"
+            stored = settings.get(f"live_watch_rule:{symbol}")
+            history = settings.get(f"live_watch_history:{symbol}", [])
+            state = self.instruments.get(symbol)
+            age = (now - state.at).total_seconds() if state else float("inf")
+            fresh = in_session and -5 <= age <= 60
+            rule = {**(stored["rule"] if stored else default_rule), "held": held}
+            signal = state.signal if fresh and state and stored else None
+            if signal and (signal["rule_at"] != stored["at"] or signal["held"] != held):
+                signal = None
+            if signal is None:
+                reason = "최근 60초 이내 실시간 체결이 없습니다."
+                if not item.get("stream_supported", True):
+                    reason = "이 종목은 현재가와 일봉으로 확인할 수 있습니다."
+                elif not in_regular_hours:
+                    reason = "정규장 시간 범위 밖입니다."
+                if fresh:
+                    reason = (
+                        "보유 여부와 확인 가격을 설정하세요."
+                        if not stored
+                        else "설정 후 연속으로 완료된 5분봉을 수집하고 있습니다."
+                    )
+                action = "wait" if fresh else "unavailable"
+                signal = {"action": action, "reason": reason}
+            live_price = state.current.close if fresh else None
+            price = live_price or item["price"]
+            level = item["level"]
+            if level and price is not None and live_price is not None:
+                low, high, average = level["low"], level["high"], level["ma20"]
+                level = {
+                    **level,
+                    "range_percent": round((price - low) / (high - low) * 100, 1) if high > low else None,
+                    "distance20": round((price / average - 1) * 100, 2) if average else None,
+                }
+            rows.append({
+                **item,
+                "price": price,
+                "level": level,
+                "return_pct": round((price / item["average"] - 1) * 100, 2) if price and item["average"] else None,
+                "at": state.at.isoformat() if fresh else item["quote_at"],
+                "fresh": fresh,
+                "rule": rule,
+                "signal": signal,
+                "history": history,
+            })
         return rows
 
 
