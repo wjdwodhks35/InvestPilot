@@ -188,7 +188,7 @@ class NewsService:
                             if (
                                 url == FED_MONETARY_FEED and not item["summary"] and release_budget
                                 and re.fullmatch(r"https://www\.federalreserve\.gov/newsevents/pressreleases/monetary[0-9]{8}[a-z]\.htm", item["url"])
-                                and not (self.engine.get_news(item["id"]) or {}).get("feed_summary")
+                                and not ((await asyncio.to_thread(self.engine.get_news, item["id"])) or {}).get("feed_summary")
                             ):
                                 release_budget -= 1
                                 try:
@@ -196,7 +196,7 @@ class NewsService:
                                     item["summary"] = fed_release_excerpt(article, item["title"])
                                 except (httpx.HTTPError, ValueError):
                                     pass
-                            self.added += int(self.engine.ingest_news(item))
+                            self.added += int(await asyncio.to_thread(self.engine.ingest_news, item))
                     except Exception as exc:
                         # No keys or feed URL query parameters in user-visible errors.
                         self.errors.append({'feed':index+1,'error':type(exc).__name__})

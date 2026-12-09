@@ -180,7 +180,7 @@ def create_settings_router(store, broker, lock, restart, manager=None):
     @router.get('/toss')
     async def get_settings(request:Request):
         b,l=context(request)
-        async with l: return status(request,b)
+        async with l: return await asyncio.to_thread(status,request,b)
 
     @router.put('/toss')
     async def save_settings(request:Request):
@@ -192,7 +192,7 @@ def create_settings_router(store, broker, lock, restart, manager=None):
         except (ValidationError,ValueError): raise HTTPException(400,'입력 형식을 확인하세요. 공백 없는 Client ID와 Client Secret을 사용하세요.') from None
         b,l=context(request)
         async with l:
-            saved=read_saved(request)
+            saved=await asyncio.to_thread(read_saved,request)
             previous=saved if saved is not None else dict(client_id=b.client_id,client_secret=b.client_secret,account_seq=b.account)
             client_id=data.client_id or previous.get('client_id','')
             secret=data.client_secret.get_secret_value() if data.client_secret else ''
@@ -201,27 +201,27 @@ def create_settings_router(store, broker, lock, restart, manager=None):
                 secret=previous.get('client_secret','')
             if not client_id or not secret or len(secret)>1024 or any(c.isspace() for c in secret): raise HTTPException(400,'유효한 Client ID·Client Secret을 입력하세요.')
             config=dict(client_id=client_id,client_secret=secret,account_seq=(data.account_seq if data.account_seq is not None else previous.get('account_seq','') if previous.get('client_id')==client_id else ''),stream_enabled=data.stream_enabled)
-            try: store.save(config,request_user(request))
+            try: await asyncio.to_thread(store.save,config,request_user(request))
             except ValueError as exc: raise HTTPException(409,str(exc)) from None
             await restart_for(request,config)
-            return status(request,b)
+            return await asyncio.to_thread(status,request,b)
 
     @router.delete('/toss')
     async def disconnect(request:Request):
         b,l=context(request)
         async with l:
-            read_saved(request)
+            await asyncio.to_thread(read_saved,request)
             config=dict(client_id='',client_secret='',account_seq='',stream_enabled=False)
-            try: store.save(config,request_user(request))
+            try: await asyncio.to_thread(store.save,config,request_user(request))
             except ValueError as exc: raise HTTPException(409,str(exc)) from None
             await restart_for(request,config)
-            return status(request,b)
+            return await asyncio.to_thread(status,request,b)
 
     @router.post('/toss/test')
     async def test_connection(request:Request):
         b,l=context(request)
         async with l:
-            read_saved(request)
+            await asyncio.to_thread(read_saved,request)
             try:
                 await b.read('/api/v1/accounts')
                 return {'ok':True,'message':'인증 및 계좌 조회 성공. 계좌 불러오기를 눌러 계좌를 선택하세요.'}

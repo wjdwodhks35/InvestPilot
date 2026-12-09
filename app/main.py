@@ -86,7 +86,8 @@ async def account_scope(request:Request,call_next):
     token=current_user.set(user_id)
     try:
         if user_id!='owner' and user_id not in account_runtime.tasks:
-            instance=account_runtime.get(user_id)['experiment']
+            # Creating account storage connects to the database: keep it off the event loop.
+            instance=(await asyncio.to_thread(account_runtime.get,user_id))['experiment']
             account_runtime.tasks[user_id]=asyncio.create_task(instance.loop(ai_snapshot))
         return await call_next(request)
     finally: current_user.reset(token)
@@ -228,7 +229,8 @@ async def live_watch_status(request: Request):
     data = live_broker.watch_data
     universe = data["items"]
     now = datetime.now(timezone.utc)
-    items = live_broker.live_watch.snapshot(engine, live_broker.connected, now, universe)
+    # Polled every few seconds: a remote DB round trip must not block the event loop (and /health).
+    items = await asyncio.to_thread(live_broker.live_watch.snapshot, engine, live_broker.connected, now, universe)
     for row in items:
         if row["group"] == "holding" and (
             "holdings" in data["errors"] or not data["holdings_at"]
@@ -258,7 +260,7 @@ async def update_live_watch(symbol: str, rule: WatchRule, request: Request):
     live_broker = broker_accounts.get(request_user(request))["broker"]
     if symbol not in live_broker.watch_symbols:
         raise HTTPException(404, "실시간 판단을 지원하는 보유종목 또는 후보를 선택하세요.")
-    save_rule(engine, symbol, rule, datetime.now(timezone.utc))
+    await asyncio.to_thread(save_rule, engine, symbol, rule, datetime.now(timezone.utc))
     return rule
 
 
@@ -330,7 +332,7 @@ async def portfolio_exchange_rate(request: Request):
             if fx is None:
                 raise ValueError('Invalid FX')
             item['portfolio_fx'] = raw
-        engine.portfolio_fx(raw)
+        await asyncio.to_thread(engine.portfolio_fx, raw)
         return fx
     except Exception:
         raise HTTPException(502, '환율을 확인하지 못했습니다. 거래통화 금액은 계속 확인할 수 있습니다.') from None
@@ -417,7 +419,7 @@ async def calculate_dividends(data: DividendScenario, request: Request):
 async def save_dividend_scenario(data: DividendScenario, request: Request):
     market = await lookup_dividend(data.symbol)
     result = dividend_result(data, market, request)
-    engine.dividend_scenario({'request':data.model_dump(mode='json'), 'market':market.model_dump(mode='json')})
+    await asyncio.to_thread(engine.dividend_scenario, {'request':data.model_dump(mode='json'), 'market':market.model_dump(mode='json')})
     return result
 
 
