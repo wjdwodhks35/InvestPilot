@@ -41,7 +41,24 @@
   const railClose=node('button','workspace-rail-close');railClose.type='button';railClose.setAttribute('aria-label','탐색 메뉴 닫기');railClose.append(icon('close'));rail.insertBefore(railClose,menu);railClose.onclick=()=>closeMenu(true);
   backdrop.onclick=()=>closeMenu(true);
   rail.addEventListener('click',e=>{if(e.target.closest('a'))closeMenu();});
-  document.addEventListener('keydown',e=>{if(!document.body.classList.contains('nav-open'))return;if(e.key==='Escape'){closeMenu(true);return;}if(e.key==='Tab'){const links=[...rail.querySelectorAll('a,button:not([disabled])')];const first=links[0],last=links.at(-1);if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}}});
+  document.addEventListener('keydown', event => {
+    if (!document.body.classList.contains('nav-open')) return;
+    if (event.key === 'Escape') {
+      closeMenu(true);
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const controls = [...rail.querySelectorAll('a, button:not([disabled]), summary')]
+      .filter(control => control.getClientRects().length);
+    const active = document.activeElement;
+    if (event.shiftKey && active === controls[0]) {
+      event.preventDefault();
+      controls.at(-1).focus();
+    } else if (!event.shiftKey && active === controls.at(-1)) {
+      event.preventDefault();
+      controls[0].focus();
+    }
+  });
   window.matchMedia('(min-width: 961px)').addEventListener('change',()=>closeMenu());
   function revealDetails(target){
     for(let parent=target?.parentElement;parent;parent=parent.parentElement){if(parent.tagName==='DETAILS')parent.open=true;}

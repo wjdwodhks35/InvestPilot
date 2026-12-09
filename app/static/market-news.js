@@ -130,7 +130,7 @@ window.marketNews = (() => {
                 eventsByDay.get(day).push(event);
                 lastMonth = Math.max(lastMonth, months(day.slice(0, 7)));
             }
-            eventNote.textContent = "한국시간 · 파란 날짜를 누르면 해당 일정이 표시됩니다.";
+            eventNote.textContent = "한국시간 · 테두리로 표시된 날짜를 누르면 해당 일정이 열립니다.";
             calendar.hidden = false;
             renderMonth();
         } catch {
