@@ -367,7 +367,7 @@ async def market_refresh(data:MarketRefresh,request:Request):
             if not stamp.tzinfo or not price.is_finite() or price<=0 or price!=price.to_integral_value() or price>100000000:continue
             age=(datetime.now(timezone.utc)-stamp).total_seconds()
             if age< -5 or age>60:continue
-            engine.market_tick(q['symbol'],int(price),stamp.astimezone(timezone.utc).isoformat())
+            await asyncio.to_thread(engine.market_tick,q['symbol'],int(price),stamp.astimezone(timezone.utc).isoformat())
             accepted.append(q['symbol'])
         return {'updated':accepted,'message':'시세 조회 완료' if accepted else '60초 이내 시세가 없습니다. 장 마감·거래 중단·응답 시각을 확인하세요.'}
     except Exception as exc:raise HTTPException(502,connection_error(exc)) from None
