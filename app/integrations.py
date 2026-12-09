@@ -6,6 +6,7 @@ import os
 import re
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from html import unescape
 from html.parser import HTMLParser
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
@@ -16,8 +17,9 @@ from pydantic import BaseModel, Field
 from app.engine import WATCHLIST
 
 
+FED_MONETARY_FEED = "https://www.federalreserve.gov/feeds/press_monetary.xml"
 DEFAULT_NEWS_FEEDS = (
-    "https://www.federalreserve.gov/feeds/press_monetary.xml",
+    FED_MONETARY_FEED,
     "https://www.bok.or.kr/portal/bbs/P0000559/news.rss?menuNo=200690",
     "https://www.bok.or.kr/portal/bbs/B0000501/news.rss?menuNo=201264",
 )
@@ -44,12 +46,34 @@ class FeedText(HTMLParser):
 
 def feed_summary(raw, title):
     parser = FeedText()
-    parser.feed(raw or "")
+    parser.feed(unescape(raw or ""))
     parser.close()
     excerpt = " ".join(" ".join(parser.parts).split())
     if not excerpt or excerpt.casefold() == title.casefold():
         return ""
     return excerpt if len(excerpt) <= 300 else excerpt[:299].rstrip() + "…"
+
+
+def fed_release_excerpt(body, title):
+    article = body.decode("utf-8", errors="replace").partition('id="article"')[2]
+    passages = [
+        feed_summary(markup, title)
+        for markup in re.findall(r"<p\b[^>]*>(.*?)</p>", article, flags=re.I | re.S)[:18]
+        if not re.search(r"article__time|media inquiries|last update", markup, re.I)
+    ]
+    policy = next((p for p in passages if "target range" in p.lower()), "")
+    return policy or next((p for p in passages if len(p) >= 65), "")
+
+
+async def fetch_news_bytes(client, url, *, follow_redirects):
+    async with client.stream("GET", url, follow_redirects=follow_redirects) as response:
+        response.raise_for_status()
+        body = bytearray()
+        async for chunk in response.aiter_bytes():
+            body.extend(chunk)
+            if len(body) > 2_000_000:
+                raise ValueError("feed too large")
+    return bytes(body)
 
 
 def canonical_url(url):
@@ -158,14 +182,21 @@ class NewsService:
                     try:
                         if not canonical_url(url): raise ValueError('invalid feed URL')
                         # URLs come only from the local operator's environment, never a web request.
-                        async with c.stream('GET',url) as response:
-                            response.raise_for_status()
-                            body=bytearray()
-                            async for chunk in response.aiter_bytes():
-                                body.extend(chunk)
-                                if len(body)>2_000_000: raise ValueError('feed too large')
-                        for n in parse_feed(bytes(body),url):
-                            self.added+=int(self.engine.ingest_news(n))
+                        body = await fetch_news_bytes(c, url, follow_redirects=True)
+                        release_budget = 3
+                        for item in parse_feed(body, url):
+                            if (
+                                url == FED_MONETARY_FEED and not item["summary"] and release_budget
+                                and re.fullmatch(r"https://www\.federalreserve\.gov/newsevents/pressreleases/monetary[0-9]{8}[a-z]\.htm", item["url"])
+                                and not (self.engine.get_news(item["id"]) or {}).get("feed_summary")
+                            ):
+                                release_budget -= 1
+                                try:
+                                    article = await fetch_news_bytes(c, item["url"], follow_redirects=False)
+                                    item["summary"] = fed_release_excerpt(article, item["title"])
+                                except (httpx.HTTPError, ValueError):
+                                    pass
+                            self.added += int(self.engine.ingest_news(item))
                     except Exception as exc:
                         # No keys or feed URL query parameters in user-visible errors.
                         self.errors.append({'feed':index+1,'error':type(exc).__name__})

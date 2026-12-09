@@ -91,3 +91,11 @@ def test_market_calendar_uses_eastern_time_and_filters_past_events():
     assert rows[0]["title"] == "FOMC 금리 결정"
     assert event.isoformat() == "2026-12-10T04:00:00+09:00"
     assert market_events(datetime(2026, 12, 11, 20, tzinfo=timezone.utc))[0]["source"] == "미 경제분석국"
+
+
+def test_official_news_extracts_encoded_feed_and_fed_policy():
+    from app.integrations import fed_release_excerpt, feed_summary
+
+    assert feed_summary("&lt;p&gt;물가는 올랐습니다.&lt;/p&gt;", "물가") == "물가는 올랐습니다."
+    body = b'<div id="article"><p>Meeting statement</p><p>The target range was unchanged.</p></div>'
+    assert fed_release_excerpt(body, "FOMC") == "The target range was unchanged."

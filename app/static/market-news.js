@@ -64,7 +64,7 @@ window.marketNews = (() => {
         const source = item.source ? new URL(item.source).hostname.replace(/^www\./, "") : "직접 등록";
         card.append(element("small", `${source} · ${published}`));
         if (item.feed_summary) {
-            card.append(element("p", `출처 제공 요약 · ${item.feed_summary}`));
+            card.append(element("p", `출처 요약·발췌 · ${item.feed_summary}`));
         } else if (analysis.summary) {
             card.append(element("p", `AI 제목 요약 · ${analysis.summary}`));
         } else {

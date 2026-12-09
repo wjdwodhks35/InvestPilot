@@ -171,7 +171,7 @@ class Engine:
 
     def get_news(self, news_id):
         with self.db() as c:
-            row=c.execute('SELECT * FROM news WHERE id=?',(news_id,)).fetchone()
+            row=c.execute('SELECT n.*,b.summary AS feed_summary FROM news n LEFT JOIN news_briefs b USING(id) WHERE n.id=?',(news_id,)).fetchone()
             return dict(row) if row else None
 
     def save_analysis(self, news_id, analysis):
