@@ -17,12 +17,13 @@ from app.experiments.ai_paper import Wallet, OllamaExperiment, Snapshot
 
 from app.settings import SettingsStore, apply_config, create_settings_router, BrokerAccounts, request_user, connection_error
 from app.broker import TossBroker
+from app.holding_context import HoldingContext
 from app.integrations import NewsService, analyze, news_id
 from app.collection import Collector
 from app.market_calendar import market_events
 from app.live_watch import WatchRule, save_rule
 from app.alerts import AlertMonitor
-from app.watch_market import WATCH_REFRESH_SECONDS, holding_assessment, refresh_watch
+from app.watch_market import WATCH_REFRESH_SECONDS, holding_assessment, refresh_watch, timestamp
 
 @asynccontextmanager
 async def lifespan(app):
@@ -57,6 +58,7 @@ app = FastAPI(title='InvestPilot', version='0.2.0', lifespan=lifespan)
 app.include_router(experiments_router)
 engine = Engine(os.environ.get('INVESTPILOT_DB','data/investpilot.db'))
 news_service = NewsService(engine)
+holding_context = HoldingContext()
 collector = Collector(news_service=news_service)
 broker = TossBroker(engine)
 settings_store=SettingsStore()
@@ -233,10 +235,7 @@ async def live_watch_status(request: Request):
     now = datetime.now(timezone.utc)
     # Polled every few seconds: a remote DB round trip must not block the event loop (and /health).
     items = await asyncio.to_thread(live_broker.live_watch.snapshot, engine, live_broker.connected, now, universe)
-    holdings_current = (
-        "holdings" not in data["errors"] and data["holdings_at"] is not None
-        and (now - datetime.fromisoformat(data["holdings_at"])).total_seconds() <= 600
-    )
+    holdings_current = watch_holdings_current(data, now)
     for row in items:
         if row["group"] != "holding":
             continue
@@ -244,6 +243,24 @@ async def live_watch_status(request: Request):
             row["signal"] = {"action": "unavailable", "reason": "보유내역을 다시 조회하세요."}
         row["holding_assessment"] = holding_assessment(row, now, holdings_current=holdings_current)
     return {**data, "connection": live_broker.status(), "items": items, "alerts": alert_monitor.status()}
+
+
+def watch_holdings_current(data, now):
+    at = timestamp(data["holdings_at"])
+    return "holdings" not in data["errors"] and at is not None and -60 <= (now - at).total_seconds() <= 600
+
+
+@app.get("/api/live-watch/holdings/{symbol}/context")
+async def live_watch_holding_context(symbol: str, request: Request):
+    broker = broker_accounts.get(request_user(request))["broker"]
+    now = datetime.now(timezone.utc)
+    data = broker.watch_data
+    if not watch_holdings_current(data, now):
+        raise HTTPException(409, "보유내역을 다시 조회하세요.")
+    holding = next((row for row in data["items"] if row["group"] == "holding" and row["symbol"] == symbol), None)
+    if holding is None:
+        raise HTTPException(404, "현재 보유 종목을 선택하세요.")
+    return await holding_context.describe(broker, holding, now)
 
 
 @app.post("/api/live-watch/refresh")
