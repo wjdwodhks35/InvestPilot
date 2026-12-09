@@ -12,6 +12,7 @@ import logging
 import os
 import time
 from datetime import datetime, timezone
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 
 import httpx
 
@@ -30,37 +31,53 @@ def won(value):
     return f"₩{int(value):,}"
 
 
-def evaluate(rows, rules, live_prices, near_percent):
-    """Return [(key, message)] for holdings near or through their review levels.
+def review_events(row, price, rule, near_percent):
+    """Return the same price-band events for the dashboard and Telegram."""
+    if not price:
+        return []
+    saved = rule.get("exit")
+    suggested = row.get("sell_review_price") or {}
+    target = row.get("sell_target_price") or {}
+    exit_price = saved or suggested.get("price")
+    bands = (
+        ("exit", exit_price, "매도 검토 기준가" if saved else "하락 시 매도 검토선",
+         "직접 설정" if saved else suggested.get("basis")),
+        ("target", target.get("price"), "익절 참고가", target.get("basis")),
+    )
+    events = []
+    percent = Decimal(str(near_percent)) / 100
+    unit = Decimal("0.01") if row.get("currency") == "USD" else Decimal(1)
+    for kind, level, label, basis in bands:
+        if not level:
+            continue
+        downside = kind == "exit"
+        decimal_level = Decimal(str(level))
+        lower = level if downside else float((decimal_level * (1 - percent)).quantize(unit, rounding=ROUND_CEILING))
+        upper = float((decimal_level * (1 + percent)).quantize(unit, rounding=ROUND_FLOOR)) if downside else level
+        if (downside and price > upper) or (not downside and price < lower):
+            continue
+        reached = price <= level if downside else price >= level
+        events.append({"kind": kind, "reached": reached, "level": level, "label": label, "basis": basis,
+                       "lower": lower, "upper": upper, "gap": (price / level - 1) * 100})
+    return events
 
-    The downside level is the saved sell review price, else the suggested review line.
-    """
-    near = near_percent / 100
+
+def evaluate(rows, rules, live_prices, near_percent):
     alerts = []
     for row in rows:
         if row.get("group") != "holding" or row.get("currency") != "KRW":
             continue
-        symbol, name = row["symbol"], row.get("name") or row["symbol"]
+        symbol = row["symbol"]
+        name = row.get("name") or symbol
         price = live_prices.get(symbol) or row.get("price")
-        if not price:
-            continue
-        saved = (rules.get(symbol) or {}).get("exit")
-        suggested = (row.get("sell_review_price") or {}).get("price")
-        exit_price, exit_label = (saved, "매도 검토 기준가") if saved else (suggested, "하락 시 매도 검토선")
-        if exit_price:
-            if price <= exit_price:
-                alerts.append((f"{symbol}:exit_hit:{exit_price}",
-                               f"{name} {exit_label} 도달\n현재가 {won(price)} · 기준 {won(exit_price)}"))
-            elif price <= exit_price * (1 + near):
-                gap = (price / exit_price - 1) * 100
-                alerts.append((f"{symbol}:exit_near:{exit_price}",
-                               f"{name} {exit_label} 근접\n현재가 {won(price)} · 기준 {won(exit_price)} ({gap:.1f}% 위)"))
-        target = (row.get("sell_target_price") or {}).get("price")
-        if target and target * (1 - near) <= price:
-            gap = (target / price - 1) * 100
-            where = f"{gap:.1f}% 아래" if gap > 0 else "도달"
-            alerts.append((f"{symbol}:target_near:{target}",
-                           f"{name} 익절 참고가 근접\n현재가 {won(price)} · 참고가 {won(target)} ({where})"))
+        for event in review_events(row, price, rules.get(symbol) or {}, near_percent):
+            kind, reached, level = event["kind"], event["reached"], event["level"]
+            suffix = "hit" if kind == "exit" and reached else "near"
+            label = f"{event['label']} {'도달' if reached else '근접'}"
+            detail = "" if reached else f" ({abs(event['gap']):.1f}% {'위' if kind == 'exit' else '아래'})"
+            price_label = "기준" if kind == "exit" else "참고가"
+            alerts.append((f"{symbol}:{kind}_{suffix}:{level}",
+                           f"{name} {label}\n현재가 {won(price)} · {price_label} {won(level)}{detail}"))
     return alerts
 
 

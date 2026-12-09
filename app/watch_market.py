@@ -68,6 +68,7 @@ def position_level(response, price, currency, now):
     return {
         "as_of": days[-1].isoformat(),
         "sessions": len(days),
+        "close": float(closes[-1]),
         "low": float(lower),
         "high": float(upper),
         "range_percent": round(float(range_percent), 1) if range_percent is not None else None,
@@ -149,33 +150,39 @@ def holding_assessment(row, now, *, holdings_current):
     return result("neutral", "20일선과 최근 20거래일 수익률에서 같은 방향의 신호가 확인되지 않습니다.")
 
 
+def reference_price(value, currency):
+    decimals = 100 if currency == "USD" else 1
+    return floor(Decimal(str(value)) * decimals) / decimals if decimals > 1 else floor(value)
+
+
 def sell_review_price(row, now):
-    """Reference exit threshold for a holding: the 20-day average while the price is
-    above it, otherwise the recent daily low. A suggestion only; never an order."""
-    level, price = row.get("level"), row.get("price")
-    if not level or not price or (now.astimezone(KST).date() - date.fromisoformat(level["as_of"])).days > 7:
+    """Choose the downside line from the last completed close, before price moves."""
+    level = row.get("level")
+    currency = row.get("currency", "KRW")
+    local_day = now.astimezone(KST if currency == "KRW" else US_ZONE).date()
+    if not level or not row.get("price") or not 0 < (local_day - date.fromisoformat(level["as_of"])).days <= 7:
         return None
     average, low = level.get("ma20"), level.get("low")
-    if average and price > average and floor(average) >= 1:
-        return {"price": floor(average), "basis": "20일선 이탈 확인", "as_of": level["as_of"]}
-    if low and price > low and floor(low) >= 1:
-        return {"price": floor(low), "basis": f"최근 {level['sessions']}거래일 저점 이탈 확인", "as_of": level["as_of"]}
+    if average and level["close"] > average:
+        price, basis = average, "20일선 이탈 확인"
+    else:
+        price, basis = low, f"최근 {level['sessions']}거래일 저점 이탈 확인"
+    if price and (reference := reference_price(price, currency)) > 0:
+        return {"price": reference, "basis": basis, "as_of": level["as_of"]}
     return None
 
 
-TARGET_MIN_GAP = 0.02
-
-
 def sell_target_price(row, now):
-    """Reference take-profit level for a holding: the recent daily high, shown only
-    while the price is at least TARGET_MIN_GAP below it. A suggestion only; never an order."""
-    level, price = row.get("level"), row.get("price")
-    if not level or not price or (now.astimezone(KST).date() - date.fromisoformat(level["as_of"])).days > 7:
+    """Use the completed daily high even while the quote is approaching or past it."""
+    level = row.get("level")
+    currency = row.get("currency", "KRW")
+    local_day = now.astimezone(KST if currency == "KRW" else US_ZONE).date()
+    if not level or not row.get("price") or not 0 < (local_day - date.fromisoformat(level["as_of"])).days <= 7:
         return None
     high = level.get("high")
-    if not high or price > high * (1 - TARGET_MIN_GAP) or floor(high) < 1:
-        return None
-    return {"price": floor(high), "basis": f"최근 {level['sessions']}거래일 고점", "as_of": level["as_of"]}
+    if high and (reference := reference_price(high, currency)) > 0:
+        return {"price": reference, "basis": f"최근 {level['sessions']}거래일 고점", "as_of": level["as_of"]}
+    return None
 
 
 def select_candidates(rows, now):

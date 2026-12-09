@@ -248,12 +248,13 @@ def test_sell_review_price_uses_ma20_then_recent_low():
     from app.watch_market import sell_review_price
 
     now = datetime(2026, 12, 9, 2, 0, tzinfo=tz.utc)
-    level = {"as_of": "2026-12-08", "sessions": 60, "low": 50000.0, "high": 80000.0, "ma20": 65432.7}
+    level = {"as_of": "2026-12-08", "sessions": 60, "low": 50000.0, "high": 80000.0, "ma20": 65432.7, "close": 70000}
     above = sell_review_price({"price": 70000.0, "level": level}, now)
     assert above == {"price": 65432, "basis": "20일선 이탈 확인", "as_of": "2026-12-08"}
-    below = sell_review_price({"price": 60000.0, "level": level}, now)
+    assert sell_review_price({"price": 60000.0, "level": level}, now) == above
+    below = sell_review_price({"price": 60000.0, "level": {**level, "close": 60000}}, now)
     assert below["price"] == 50000 and "60거래일 저점" in below["basis"]
-    assert sell_review_price({"price": 49000.0, "level": level}, now) is None
+    assert sell_review_price({"price": 49000.0, "level": {**level, "close": 60000}}, now) == below
     assert sell_review_price({"price": 70000.0, "level": None}, now) is None
     stale = {**level, "as_of": "2026-11-20"}
     assert sell_review_price({"price": 70000.0, "level": stale}, now) is None
@@ -261,7 +262,7 @@ def test_sell_review_price_uses_ma20_then_recent_low():
     assert sell_review_price({"price": 70000.0, "level": no_average}, now)["price"] == 50000
 
 
-def test_sell_target_price_uses_recent_high_above_price():
+def test_sell_target_price_keeps_recent_high_when_near_or_crossed():
     from datetime import timezone as tz
     from app.watch_market import sell_target_price
 
@@ -269,7 +270,7 @@ def test_sell_target_price_uses_recent_high_above_price():
     level = {"as_of": "2026-12-08", "sessions": 60, "low": 50000.0, "high": 80000.9, "ma20": 65432.7}
     target = sell_target_price({"price": 70000.0, "level": level}, now)
     assert target == {"price": 80000, "basis": "최근 60거래일 고점", "as_of": "2026-12-08"}
-    assert sell_target_price({"price": 79000.0, "level": level}, now) is None
-    assert sell_target_price({"price": 81000.0, "level": level}, now) is None
+    assert sell_target_price({"price": 79000.0, "level": level}, now) == target
+    assert sell_target_price({"price": 81000.0, "level": level}, now) == target
     assert sell_target_price({"price": 70000.0, "level": {**level, "as_of": "2026-11-20"}}, now) is None
     assert sell_target_price({"price": 70000.0, "level": None}, now) is None
