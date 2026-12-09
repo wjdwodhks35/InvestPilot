@@ -101,6 +101,20 @@ def watch_row(item, group, quote, candles, now):
     return row
 
 
+def sell_review_price(row, now):
+    """Reference exit threshold for a holding: the 20-day average while the price is
+    above it, otherwise the recent daily low. A suggestion only; never an order."""
+    level, price = row.get("level"), row.get("price")
+    if not level or not price or (now.astimezone(KST).date() - date.fromisoformat(level["as_of"])).days > 7:
+        return None
+    average, low = level.get("ma20"), level.get("low")
+    if average and price > average and floor(average) >= 1:
+        return {"price": floor(average), "basis": "20일선 이탈 확인", "as_of": level["as_of"]}
+    if low and price > low and floor(low) >= 1:
+        return {"price": floor(low), "basis": f"최근 {level['sessions']}거래일 저점 이탈 확인", "as_of": level["as_of"]}
+    return None
+
+
 def select_candidates(rows, now):
     qualified = []
     for row in rows:
@@ -223,6 +237,8 @@ async def refresh_watch(broker, now):
         return watch_row(row, group, quotes.get(symbol, {}), broker.watch_candles.get(symbol, (None, None))[1], now)
 
     rows = [make(row, "holding") for row in positions.values()]
+    for row in rows:
+        row["sell_review_price"] = sell_review_price(row, now)
     rows.extend(select_candidates([make(row, "candidate") for row in pool.values()], now))
     broker.set_watch_symbols([
         row["symbol"] for row in rows if row["currency"] == "KRW" and row["symbol"].isdigit()

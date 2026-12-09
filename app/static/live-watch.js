@@ -88,6 +88,13 @@ function makeCard(item) {
     field("symbol").textContent = item.symbol;
     form.elements.entry.value = item.rule.entry ?? "";
     form.elements.exit.value = item.rule.exit ?? "";
+    field("sell-apply").addEventListener("click", () => {
+        const suggested = cards.get(item.symbol)?.sellPrice;
+        if (suggested == null) return;
+        form.elements.exit.value = suggested;
+        field("message").textContent = "추천 가격을 입력했습니다. 기준가 저장을 눌러야 적용됩니다.";
+        form.elements.exit.focus();
+    });
     form.addEventListener("submit", async event => {
         event.preventDefault();
         const button = form.querySelector("button");
@@ -137,6 +144,12 @@ function render(item) {
         ? `${formatPrice(buyRange.lower, item.currency)} ~ ${formatPrice(buyRange.upper, item.currency)}`
         : "계산 가능한 가격 범위 없음";
     field("buy-basis").textContent = buyRange ? `20일선 기준 · ${level.as_of}` : "";
+    const sell = item.group === "holding" ? item.sell_review_price : null;
+    card.sellPrice = sell?.price ?? null;
+    field("sell-range").hidden = !sell;
+    field("sell-apply").hidden = !item.stream_supported;
+    field("sell-price").textContent = sell ? formatPrice(sell.price, item.currency) : "";
+    field("sell-basis").textContent = sell ? `${sell.basis} · ${sell.as_of} 일봉 기준 · 참고용, 주문 아님` : "";
     const range = level?.range_percent;
     const position = Number.isFinite(range) ? levels[Math.min(4, Math.max(0, Math.floor(range / 20)))] : null;
     field("buy-position").textContent = position ? `기술적 위치 · ${position}` : "기술적 위치 · 계산 대기";
@@ -205,7 +218,8 @@ function renderSellReview(items, holdingsAt, hasHoldingError) {
         field("reason").textContent = item.signal.reason;
         field("time").textContent = `판단 시각 ${time.format(new Date(item.signal.at))} · 판단 가격 ${format(item.signal.price)}`;
         field("price").textContent = format(item.price);
-        field("position").textContent = `평단 대비 ${percent(item.return_pct)} · 매도 검토 기준가 ${format(item.rule.exit)}`;
+        const suggested = item.sell_review_price ? ` · 추천 ${format(item.sell_review_price.price)}` : "";
+        field("position").textContent = `평단 대비 ${percent(item.return_pct)} · 매도 검토 기준가 ${format(item.rule.exit)}${suggested}`;
         field("holding").href = `#watch-${item.symbol}`;
     }
 

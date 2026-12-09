@@ -94,6 +94,14 @@
       <strong data-field="buy-prices"></strong>
       <small data-field="buy-basis"></small>
     </div>
+    <div data-field="sell-range" class="watch-buy-range" hidden>
+      <div class="watch-buy-heading">
+        <h3>추천 매도 검토 가격</h3>
+        <button type="button" class="outlined" data-field="sell-apply">기준가에 입력</button>
+      </div>
+      <strong data-field="sell-price"></strong>
+      <small data-field="sell-basis"></small>
+    </div>
     <dl class="watch-level">
       <div data-field="account"><dt>평단 대비</dt><dd data-field="pnl"></dd></div>
       <div><dt>가격 위치</dt><dd data-field="range"></dd></div>
@@ -117,7 +125,7 @@
     </details>
   </article>
 </template>
-<script src="/static/live-watch.js?v=refresh" defer></script>
+<script src="/static/live-watch.js?v=sell-price" defer></script>
 <script src="/static/workspace.js?v=monochrome" defer></script>
 <script src="/static/auth.js" defer></script>
 </body>
