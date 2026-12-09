@@ -220,7 +220,8 @@ def install_auth(app, store, settings, static):
     @app.get('/login', include_in_schema=False)
     def login_page(): return FileResponse(static/'login.html')
     @app.get('/health', include_in_schema=False)
-    def health(): return {'status':'ok'}
+    # async: answered on the event loop without a threadpool slot or any DB access.
+    async def health(): return {'status':'ok'}
     app.add_middleware(AuthMiddleware,store=store,settings=settings)
 
 
