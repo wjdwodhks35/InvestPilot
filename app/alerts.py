@@ -98,7 +98,7 @@ class AlertMonitor:
         base = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
         self.base_url = base
         self.keep_awake = bool(base) and os.getenv("INVESTPILOT_KEEP_AWAKE", "true").lower() != "false"
-        self.last_ping = 0.0
+        self.last_ping = float("-inf")
 
     @property
     def alerts_enabled(self):
