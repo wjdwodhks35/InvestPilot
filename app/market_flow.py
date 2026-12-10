@@ -34,6 +34,7 @@ POOL = 15  # candidates handed to the Toss price/candle checks
 REFRESH = timedelta(hours=3)
 RETRY = timedelta(minutes=15)
 MAX_BODY = 8_000_000
+KEY_NAMES = ("KRX_API_KEY", "KIS_APP_KEY", "KIS_APP_SECRET")
 
 
 class FlowUnavailable(Exception):
@@ -188,9 +189,28 @@ class FlowScanner:
         self.failed_at = None
         self.error = None
         self.wanted = set()
+        self.saved = {}
+
+    def key(self, name):
+        """Keys saved on the settings screen win over environment variables."""
+        return self.saved.get(name) or self.env.get(name) or ""
+
+    def source(self):
+        if not self.configured():
+            return "none"
+        return "settings" if all(self.saved.get(k) for k in KEY_NAMES) else (
+            "environment" if not any(self.saved.get(k) for k in KEY_NAMES) else "mixed")
+
+    def configure(self, saved):
+        """Apply new keys and drop anything fetched or cached with the old ones."""
+        self.saved = {k: v for k, v in (saved or {}).items() if k in KEY_NAMES and v}
+        if self.task and not self.task.done():
+            self.task.cancel()
+        self.task, self.token, self.snapshot = None, None, None
+        self.flows, self.failed_at, self.error = {}, None, None
 
     def configured(self):
-        return all(self.env.get(k) for k in ("KRX_API_KEY", "KIS_APP_KEY", "KIS_APP_SECRET"))
+        return all(self.key(k) for k in KEY_NAMES)
 
     def due(self, now):
         if self.failed_at and now - self.failed_at < RETRY:
@@ -259,7 +279,7 @@ class FlowScanner:
         for api_id, market in KRX_MARKETS.items():
             body = await self.get_json(client, "GET", KRX_URL.format(api_id),
                                        params={"basDd": day.strftime("%Y%m%d")},
-                                       headers={"AUTH_KEY": self.env["KRX_API_KEY"]})
+                                       headers={"AUTH_KEY": self.key("KRX_API_KEY")})
             merged.update(krx_rows(body, market))
         return merged
 
@@ -296,7 +316,7 @@ class FlowScanner:
             return self.token[0]
         body = await self.get_json(client, "POST", KIS_URL + "/oauth2/tokenP", json={
             "grant_type": "client_credentials",
-            "appkey": self.env["KIS_APP_KEY"], "appsecret": self.env["KIS_APP_SECRET"],
+            "appkey": self.key("KIS_APP_KEY"), "appsecret": self.key("KIS_APP_SECRET"),
         })
         token = body.get("access_token") if isinstance(body, dict) else None
         if not token:
@@ -315,8 +335,8 @@ class FlowScanner:
             body = await self.get_json(
                 client, "GET", KIS_URL + "/uapi/domestic-stock/v1/quotations/inquire-investor",
                 params={"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": symbol},
-                headers={"authorization": f"Bearer {token}", "appkey": self.env["KIS_APP_KEY"],
-                         "appsecret": self.env["KIS_APP_SECRET"], "tr_id": KIS_INVESTOR_TR,
+                headers={"authorization": f"Bearer {token}", "appkey": self.key("KIS_APP_KEY"),
+                         "appsecret": self.key("KIS_APP_SECRET"), "tr_id": KIS_INVESTOR_TR,
                          "custtype": "P"},
             )
             if not isinstance(body, dict) or body.get("rt_cd") != "0":

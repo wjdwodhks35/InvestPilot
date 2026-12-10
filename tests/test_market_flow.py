@@ -204,3 +204,69 @@ def test_holding_caution_on_foreign_institution_selling():
     assert "3거래일 연속 순매도" in result["reason"]
     row["flow"] = {"sell_streak": 2}
     assert holding_assessment(row, START, holdings_current=True)["status"] == "neutral"
+
+
+def settings_app(tmp_path, env=None, user="owner", key=True, handler=None):
+    from cryptography.fernet import Fernet
+    from fastapi import FastAPI, Request
+    from fastapi.testclient import TestClient
+
+    from app.market_data_settings import create_market_data_router
+    from app.settings import SettingsStore
+
+    store = SettingsStore(tmp_path / "settings.db", Fernet.generate_key() if key else b"", database_url="")
+    scanner = FlowScanner(env or {})
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def as_user(request: Request, call_next):
+        request.state.user_id = user
+        return await call_next(request)
+
+    transport = httpx.MockTransport(handler or (lambda request: httpx.Response(500)))
+    app.include_router(create_market_data_router(store, scanner, lambda: httpx.AsyncClient(transport=transport)))
+    return TestClient(app), store, scanner
+
+
+def test_settings_save_keys_encrypted_and_never_returned(tmp_path):
+    client, store, scanner = settings_app(tmp_path, env={"KIS_APP_SECRET": "env-secret"})
+    status = client.get("/api/settings/market-data").json()
+    assert status["keys"] == {"krx_api_key": "none", "kis_app_key": "none", "kis_app_secret": "environment"}
+    assert status["configured"] is False
+    assert client.put("/api/settings/market-data", json={}).status_code == 400
+    assert client.put("/api/settings/market-data", json={"krx_api_key": "a b"}).status_code == 400
+    response = client.put("/api/settings/market-data", json={"krx_api_key": "krx-key", "kis_app_key": "kis-key"})
+    assert response.status_code == 200
+    assert "krx-key" not in response.text and "kis-key" not in response.text
+    assert response.json()["configured"] is True and response.json()["source"] == "mixed"
+    assert scanner.key("KIS_APP_SECRET") == "env-secret"
+    # A blank field keeps the saved value.
+    client.put("/api/settings/market-data", json={"kis_app_secret": "saved-secret", "krx_api_key": ""})
+    assert store.load_secret("market_data") == {
+        "KRX_API_KEY": "krx-key", "KIS_APP_KEY": "kis-key", "KIS_APP_SECRET": "saved-secret"}
+    assert scanner.source() == "settings"
+    assert "krx-key" not in (tmp_path / "settings.db").read_bytes().decode("latin-1")
+    deleted = client.delete("/api/settings/market-data").json()
+    assert deleted["keys"]["krx_api_key"] == "none" and scanner.key("KIS_APP_SECRET") == "env-secret"
+
+
+def test_settings_owner_only_and_needs_cipher(tmp_path):
+    client, _, _ = settings_app(tmp_path, user="friend")
+    assert client.get("/api/settings/market-data").status_code == 403
+    client, _, _ = settings_app(tmp_path / "x", key=False)
+    assert client.get("/api/settings/market-data").json()["storage_ready"] is False
+    assert client.put("/api/settings/market-data", json={"krx_api_key": "k"}).status_code == 409
+
+
+def test_settings_connection_test_reports_each_provider(tmp_path):
+    def handler(request):
+        if request.url.host == "data-dbg.krx.co.kr":
+            return httpx.Response(200, json=krx_body(sessions(40)[-1]))
+        return httpx.Response(403, json={})
+
+    client, _, _ = settings_app(tmp_path, handler=handler)
+    assert client.post("/api/settings/market-data/test").status_code == 409
+    client.put("/api/settings/market-data", json={"krx_api_key": "k", "kis_app_key": "a", "kis_app_secret": "b"})
+    results = client.post("/api/settings/market-data/test").json()["results"]
+    assert results["krx"]["ok"] is True
+    assert results["kis"]["ok"] is False and "앱키" in results["kis"]["message"]

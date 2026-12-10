@@ -24,6 +24,8 @@ from app.market_calendar import market_events
 from app.live_watch import WatchRule, save_rule
 from app.alerts import AlertMonitor
 from app.telegram_settings import SECRET_NAME as TELEGRAM_SECRET, create_telegram_router
+from app.market_data_settings import SECRET_NAME as MARKET_DATA_SECRET, create_market_data_router
+from app.market_flow import scanner as flow_scanner
 from app.dashboard_signals import MOVE_PERCENT, dashboard_signals
 from app.watch_market import WATCH_REFRESH_SECONDS, holding_assessment, refresh_watch, timestamp
 from app import real_orders, rebalance
@@ -79,11 +81,16 @@ try:
 except ValueError:
     saved_telegram=None
 alert_monitor=AlertMonitor(broker_accounts,saved_telegram)
+try:
+    flow_scanner.configure(settings_store.load_secret(MARKET_DATA_SECRET))
+except ValueError:
+    pass
 async def restart_broker(config):
     await broker_accounts.restart('owner',config)
 
 app.include_router(create_settings_router(settings_store,broker,broker_settings_lock,restart_broker,broker_accounts))
 app.include_router(create_telegram_router(settings_store,alert_monitor))
+app.include_router(create_market_data_router(settings_store,flow_scanner))
 ai_wallet=Wallet(os.environ.get('INVESTPILOT_AI_DB','data/ai-paper.db'))
 ai_experiment=OllamaExperiment(ai_wallet)
 from app.account_runtime import AccountRuntime, Scoped, current_user
