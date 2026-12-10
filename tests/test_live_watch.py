@@ -148,6 +148,9 @@ def test_refresh_uses_account_and_real_ranking_with_read_only_requests(tmp_path)
     assert all("sell_review_price" in row and "sell_target_price" in row for row in data["items"][:2])
     assert "sell_review_price" not in data["items"][2] and "sell_target_price" not in data["items"][2]
     assert broker.watch_symbols == {SYMBOL, "005930"}
+    assert data["items"][2]["market"] == "KOSPI"
+    assert data["scan"]["pool"] == 15 and data["scan"]["passed"] == 1
+    assert data["scan"]["eligible"] >= 1 and data["scan"]["ranked"] >= data["scan"]["eligible"]
     assert broker.engine.snapshot()["orders"] == []
 
 
