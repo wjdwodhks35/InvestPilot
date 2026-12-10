@@ -78,3 +78,10 @@ fieldset { border: 1px solid #bdbdbd; border-radius: 10px; padding: .5rem .75rem
 #rb-link-chip[data-on="true"] { background: #202020; color: #fff; }
 #rb-link-status ul { margin: .3rem 0; padding-left: 1.1rem; }
 #rb-link-form select { min-height: 41px; }
+
+.rb-protected-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+.rb-protected { list-style: none; padding: 0; margin: 8px 0 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.rb-protected li { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 12px; border: 1px solid #d0d0d0; border-radius: 999px; }
+.rb-protected li button { min-height: 32px; padding: 0 10px; }
+.rb-protected .muted { border: 0; padding: 0; }
+#rb-protected-title { margin-top: 24px; }

@@ -62,9 +62,11 @@ class MandateInput(BaseModel):
 
 
 def fingerprint(settings):
-    """Targets and band that a mandate was approved for."""
-    body = json.dumps({"targets": dict(sorted(settings.targets.items())), "band": settings.band_pct},
-                      sort_keys=True)
+    """Targets, band and protected symbols that a mandate was approved for."""
+    approved = {"targets": dict(sorted(settings.targets.items())), "band": settings.band_pct}
+    if settings.protected:   # left out when empty so mandates approved before this field stay valid
+        approved["protected"] = settings.protected
+    body = json.dumps(approved, sort_keys=True)
     return hashlib.sha256(body.encode()).hexdigest()[:20]
 
 

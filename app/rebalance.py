@@ -22,6 +22,7 @@ from app.live_watch import KST, read_setting, write_setting
 from app.portfolio import exchange_rate
 
 SETTINGS_KEY = "rebalance_settings"
+PROTECTED_KEY = "rebalance_protected"
 PLANS_KEY = "rebalance_plans"
 PLAN_LIMIT = 20
 PLAN_TTL = timedelta(minutes=5)
@@ -48,6 +49,14 @@ class RebalanceSettings(BaseModel):
     kr_sell_tax_pct: float = Field(default=0.20, ge=0, le=1)
     # Leave holdings that are not in `targets` as they are (a strategy runs on part of the account).
     keep_untargeted: bool = False
+    # Protected symbols are never bought or sold by any plan (manual, automatic or strategy-linked).
+    # Stored on their own (PROTECTED_KEY) so that writers of the targets cannot drop them.
+    protected: list[str] = Field(default_factory=list)
+
+    @field_validator("protected")
+    @classmethod
+    def valid_protected(cls, value):
+        return clean_symbols(value)
 
     @field_validator("targets")
     @classmethod
@@ -71,6 +80,25 @@ class RebalanceSettings(BaseModel):
         return self
 
 
+def clean_symbols(value):
+    cleaned = sorted({symbol.strip().upper() for symbol in value})
+    if len(cleaned) > 50:
+        raise ValueError("보호 종목은 50개까지입니다.")
+    for symbol in cleaned:
+        if not SYMBOL.match(symbol):
+            raise ValueError(f"종목 코드가 올바르지 않습니다: {symbol[:12]}")
+    return cleaned
+
+
+class ProtectedInput(BaseModel):
+    symbols: list[str] = Field(default_factory=list, max_length=50)
+
+    @field_validator("symbols")
+    @classmethod
+    def valid(cls, value):
+        return clean_symbols(value)
+
+
 class Pick(BaseModel):
     id: str = Field(pattern=r"^[0-9a-f]{32}$")
     quantity: int = Field(gt=0, le=1_000_000)
@@ -89,15 +117,25 @@ class PlanError(ValueError):
 
 def load(engine):
     with engine.db() as connection:
-        settings = read_setting(connection, SETTINGS_KEY, None)
-        return (RebalanceSettings(**settings) if settings else RebalanceSettings()), read_setting(connection, PLANS_KEY, [])
+        settings = read_setting(connection, SETTINGS_KEY, None) or {}
+        settings = RebalanceSettings(**{**settings, "protected": read_setting(connection, PROTECTED_KEY, [])})
+        return settings, read_setting(connection, PLANS_KEY, [])
 
 
 def save_settings(engine, settings):
+    """Save targets and limits. Protected symbols are kept as they are (see save_protected)."""
     with engine.db() as connection:
         connection.execute("BEGIN IMMEDIATE")
-        write_setting(connection, SETTINGS_KEY, settings.model_dump())
-    return settings.model_dump()
+        write_setting(connection, SETTINGS_KEY, settings.model_dump(exclude={"protected"}))
+        protected = read_setting(connection, PROTECTED_KEY, [])
+    return {**settings.model_dump(), "protected": protected}
+
+
+def save_protected(engine, data):
+    with engine.db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        write_setting(connection, PROTECTED_KEY, data.symbols)
+    return data.symbols
 
 
 def store_plan(engine, plan):
@@ -285,10 +323,13 @@ def analyze(raw, settings, now):
     positions, wanted = [], []
     for row in sorted(rows.values(), key=lambda r: r["value_krw"], reverse=True):
         current = row["value_krw"] / total * 100
-        kept = settings.keep_untargeted and row["symbol"] not in settings.targets
+        guarded = row["symbol"] in settings.protected
+        kept = guarded or (settings.keep_untargeted and row["symbol"] not in settings.targets)
         target = current if kept else Decimal(str(settings.targets.get(row["symbol"], 0)))
         diff = current - target
-        if kept:
+        if guarded:
+            action, reason = "유지", "보호 종목이라 사거나 팔지 않습니다."
+        elif kept:
             action, reason = "유지", "목표에 없는 보유 종목이라 그대로 둡니다(전략 밖 보유)."
         elif abs(diff) <= band:
             action, reason = "유지", f"목표 {pct(target)}%와 차이 {pct(diff):+}%p, 허용 범위 ±{settings.band_pct}%p 안"
@@ -365,9 +406,11 @@ def analyze(raw, settings, now):
     return dict(
         fx=fx, total_krw=money(total, "KRW"),
         cash={cur: money(cash[cur], cur) for cur in cash},
-        cash_target_pct=pct(100 - sum((Decimal(str(v)) for v in settings.targets.values()), ZERO)
+        cash_target_pct=pct(100 - sum((Decimal(str(v)) for k, v in settings.targets.items()
+                                       if k not in settings.protected), ZERO)
                             - sum((Decimal(p["current_pct"]) for p in positions
-                                   if settings.keep_untargeted and p["symbol"] not in settings.targets), ZERO)),
+                                   if p["symbol"] in settings.protected
+                                   or (settings.keep_untargeted and p["symbol"] not in settings.targets)), ZERO)),
         cash_pct=pct(cash_krw / total * 100),
         positions=positions, orders=orders, after=after,
         gross_krw=money(gross, "KRW"),
@@ -398,7 +441,8 @@ def balance(rows, cash, rate, settings):
         cash_pct=pct(cash_krw / total * 100) if total else None,
         positions=[dict(symbol=r["symbol"], name=r["name"], quantity=text(r["quantity"]),
                         pct=pct(values[r["symbol"]] / total * 100) if total else None,
-                        target_pct=settings.targets.get(r["symbol"], None if settings.keep_untargeted else 0.0))
+                        target_pct=None if r["symbol"] in settings.protected
+                        else settings.targets.get(r["symbol"], None if settings.keep_untargeted else 0.0))
                    for r in rows],
     )
 
