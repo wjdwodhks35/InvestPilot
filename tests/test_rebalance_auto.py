@@ -223,3 +223,14 @@ def test_api_mandate_stop_run_and_reconcile(tmp_path, monkeypatch):
         entry = client.post("/api/rebalance/auto/run").json()
         assert entry["outcome"] == "skipped" and "정지" in entry["reason"] and len(fake.sent) == 1
         assert [r["outcome"] for r in client.get("/api/rebalance").json()["auto"]["runs"]] == ["skipped", "sent", "skipped"]
+
+
+def test_protected_symbols_need_a_new_mandate_and_are_not_traded(engine):
+    broker = FakeBroker()
+    mandate(engine, broker)
+    rb.save_protected(engine, rb.ProtectedInput(symbols=["005930"]))
+    entry = run(broker, engine)
+    assert entry["outcome"] != "sent" and "바뀌었습니다" in entry["reason"] and broker.sent == []
+    mandate(engine, broker)
+    entry = run(broker, engine)
+    assert entry["outcome"] == "sent" and "005930" not in {b["symbol"] for _, _, b in broker.sent}

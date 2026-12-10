@@ -527,3 +527,24 @@ def test_history_trimming_keeps_plans_with_unknown_outcomes(engine):
     plans = rb.load(engine)[1]
     assert len(plans) == rb.PLAN_LIMIT + 1 and plans[-1]["id"] == plan["id"]
     assert rb.unresolved_orders(plans)
+
+
+def test_protected_symbols_are_never_traded_and_survive_target_saves(engine):
+    broker = FakeBroker()
+    broker.items.append(holding("035420", "NAVER", "KRW", "2", "200000"))
+    rb.save_protected(engine, rb.ProtectedInput(symbols=["005930", " 035420 ", "aapl"]))
+    # Saving targets (screen, allocation or strategy link) keeps the protected list.
+    saved = rb.save_settings(engine, rb.RebalanceSettings(targets={"005930": 50, "000660": 20, "AAPL": 20}))
+    assert saved["protected"] == ["005930", "035420", "AAPL"]
+    plan = plan_for(broker, engine)
+    rows = by_symbol(plan["positions"])
+    for symbol in ("005930", "035420", "AAPL"):
+        assert rows[symbol]["action"] == "유지" and "보호 종목" in rows[symbol]["reason"]
+    assert {o["symbol"] for o in plan["orders"]} == {"000660"}
+    # Cash target = 100 - 20 (000660) - current weights of the protected holdings.
+    protected_pct = sum(rows[s]["current_pct"] for s in ("005930", "035420", "AAPL"))
+    assert plan["cash_target_pct"] == pytest.approx(80 - protected_pct, abs=0.02)
+    after = by_symbol(plan["after"]["positions"])
+    assert after["005930"]["quantity"] == "60" and after["005930"]["target_pct"] is None
+    with pytest.raises(ValueError):
+        rb.ProtectedInput(symbols=["bad symbol!"])

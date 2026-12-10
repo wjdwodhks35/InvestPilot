@@ -151,3 +151,11 @@ def test_reenabling_after_targets_were_replaced_applies_again(engine):
     rb.save_settings(engine, rb.RebalanceSettings(targets={"069500": 50}))
     sl.save_settings(engine, sl.LinkSettings(enabled=True))
     assert check(engine) is not None and rb.load(engine)[0].targets == linked
+
+
+def test_link_keeps_protected_symbols(engine):
+    rb.save_protected(engine, rb.ProtectedInput(symbols=["360750"]))
+    sl.save_settings(engine, sl.LinkSettings(enabled=True, sleeve_pct=20))
+    check(engine)
+    settings = rb.load(engine)[0]
+    assert settings.protected == ["360750"] and "360750" in settings.targets

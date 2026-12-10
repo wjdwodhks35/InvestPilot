@@ -326,6 +326,11 @@ async def rebalance_settings(settings: rebalance.RebalanceSettings):
     return await asyncio.to_thread(rebalance.save_settings, engine, settings)
 
 
+@app.put("/api/rebalance/protected")
+async def rebalance_protected(data: rebalance.ProtectedInput):
+    return {"protected": await asyncio.to_thread(rebalance.save_protected, engine, data)}
+
+
 async def rebalance_call(request, action, *args):
     account = broker_accounts.get(request_user(request))
     try:

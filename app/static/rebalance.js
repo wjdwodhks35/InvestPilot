@@ -100,6 +100,39 @@
         } catch (error) { say(error.message); }
     });
 
+    // ---------------------------------------------------------------- protected symbols
+    let protectedSymbols = [];
+    function renderProtected(symbols) {
+        protectedSymbols = symbols || [];
+        const list = $("rb-protected");
+        if (!protectedSymbols.length) { list.replaceChildren(el("li", "보호 종목이 없습니다.", "muted")); return; }
+        list.replaceChildren(...protectedSymbols.map(symbol => {
+            const li = el("li"); li.append(el("span", symbol));
+            const remove = el("button", "삭제", "outlined"); remove.type = "button";
+            remove.setAttribute("aria-label", `${symbol} 보호 해제`);
+            remove.addEventListener("click", () => saveProtected(protectedSymbols.filter(s => s !== symbol),
+                `${symbol} 보호를 해제했습니다. 계획을 새로 만드세요.`));
+            li.append(remove);
+            return li;
+        }));
+    }
+    async function saveProtected(symbols, done) {
+        try {
+            const saved = await call("/api/rebalance/protected", "PUT", {symbols});
+            renderProtected(saved.protected);
+            say(done);
+            load(true);
+        } catch (error) { say(error.message); }
+    }
+    $("rb-protected-form").addEventListener("submit", event => {
+        event.preventDefault();
+        const input = event.target.elements.symbol;
+        const symbol = input.value.trim().toUpperCase();
+        if (!symbol) return;
+        input.value = "";
+        saveProtected([...protectedSymbols, symbol], `${symbol}을(를) 보호 종목에 넣었습니다. 계획을 새로 만드세요.`);
+    });
+
     // ---------------------------------------------------------------- plan view
     function renderPlan(next) {
         plan = next;
@@ -384,6 +417,7 @@
             account.textContent = state.account_enabled ? "계정 승인 모드 켜짐" : "계정 승인 모드 꺼짐 (실시간 판단 화면에서 설정)";
             account.dataset.on = state.account_enabled;
             if (!quiet) fillSettings(state.settings);
+            renderProtected(state.settings.protected);
             renderPlan(state.plan);
             renderUnresolved(state.unresolved);
             renderAuto(state.auto, state.settings);
