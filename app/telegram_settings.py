@@ -52,7 +52,8 @@ async def call(client, token, method, **params):
 
 
 def latest_private_chat(updates):
-    """The newest private chat that wrote to the bot, as (chat_id, label)."""
+    """The newest private chat that wrote to the bot, as (chat_id, label). Kept for reference;
+    chat detection now reads what the command bot's single receiver has seen."""
     for update in reversed(updates):
         message = update.get("message") or update.get("edited_message") or {}
         chat = message.get("chat") or {}
@@ -63,7 +64,7 @@ def latest_private_chat(updates):
     return None
 
 
-def create_telegram_router(store, monitor, client_factory=None):
+def create_telegram_router(store, monitor, bot, client_factory=None):
     router = APIRouter(prefix="/api/settings/telegram", tags=["Settings"])
     lock = asyncio.Lock()
     client_factory = client_factory or (lambda: httpx.AsyncClient(timeout=10, trust_env=False))
@@ -127,8 +128,9 @@ def create_telegram_router(store, monitor, client_factory=None):
                 code, message = telegram_error(exc)
                 raise HTTPException(code, message) from None
             await asyncio.to_thread(save, {"bot_token": token, "bot_username": bot.get("username") or "", "chat_id": ""})
-            # Until the new bot's chat is found, alerts keep using the environment fallback (if any).
-            monitor.configure(None)
+            # Until the new bot's chat is found, alerts keep using the environment fallback (if any),
+            # while the command bot already listens on the new bot to find the chat.
+            monitor.configure({"bot_token": token, "chat_id": ""})
             return await asyncio.to_thread(status)
 
     @router.post("/detect")
@@ -139,10 +141,10 @@ def create_telegram_router(store, monitor, client_factory=None):
             if not saved or not saved.get("bot_token"):
                 raise HTTPException(409, "봇 토큰을 먼저 저장하세요.")
             try:
+                # The command bot is the only getUpdates reader, so detection and commands
+                # never consume the same message.
+                found = await bot.detect(saved["bot_token"])
                 async with client_factory() as client:
-                    updates = await call(client, saved["bot_token"], "getUpdates", timeout=0,
-                                         allowed_updates=["message", "edited_message"])
-                    found = latest_private_chat(updates)
                     if found:
                         await send_message(client, saved["bot_token"], found[0],
                                            "[InvestPilot] 텔레그램 알림이 연결됐습니다. 보유종목 가격 알림을 이 채팅으로 보냅니다.")

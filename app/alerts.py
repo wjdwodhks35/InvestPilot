@@ -39,6 +39,18 @@ def won(value):
     return f"₩{int(value):,}"
 
 
+def kst_time(value):
+    """'12/10 10:31' in KST for an ISO time or datetime; '시각 없음' when unknown."""
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            value = None
+    if not isinstance(value, datetime) or value.tzinfo is None:
+        return "시각 없음"
+    return value.astimezone(KST).strftime("%m/%d %H:%M")
+
+
 def review_events(row, price, rule, near_percent):
     """Return the same price-band events for the dashboard and Telegram."""
     if not price:
@@ -70,7 +82,8 @@ def review_events(row, price, rule, near_percent):
     return events
 
 
-def evaluate(rows, rules, live_prices, near_percent):
+def evaluate(rows, rules, live_prices, near_percent, quote_times=None):
+    quote_times = quote_times or {}
     alerts = []
     for row in rows:
         if row.get("group") != "holding" or row.get("currency") != "KRW":
@@ -83,9 +96,11 @@ def evaluate(rows, rules, live_prices, near_percent):
             suffix = "hit" if kind == "exit" and reached else "near"
             label = f"{event['label']} {'도달' if reached else '근접'}"
             detail = "" if reached else f" ({abs(event['gap']):.1f}% {'위' if kind == 'exit' else '아래'})"
-            price_label = "기준" if kind == "exit" else "참고가"
+            price_label = "검토 가격" if kind == "exit" else "익절 참고가"
+            at = quote_times.get(symbol) if symbol in live_prices else row.get("quote_at")
             alerts.append((f"{symbol}:{kind}_{suffix}:{level}",
-                           f"{name} {label}\n현재가 {won(price)} · {price_label} {won(level)}{detail}"))
+                           f"{name} {label}\n현재가 {won(price)} · {price_label} {won(level)}{detail}"
+                           f"\n근거: {event['basis'] or '기준 정보 없음'}\n시세 시각: {kst_time(at)}"))
     return alerts
 
 
@@ -133,6 +148,8 @@ class AlertMonitor:
             self.token = os.getenv("TELEGRAM_BOT_TOKEN", "")
             self.chat_id = os.getenv("TELEGRAM_CHAT_ID", "")
             self.source = "environment" if self.token and self.chat_id else "unconfigured"
+        # The command bot polls the saved bot even while its chat is still being detected.
+        self.poll_token = saved.get("bot_token") or self.token
 
     @property
     def alerts_enabled(self):
@@ -168,13 +185,14 @@ class AlertMonitor:
         if "holdings" in data["errors"]:
             return 0
         rows = [row for row in data["items"] if row["group"] == "holding"]
-        live = {}
+        live, live_at = {}, {}
         for row in rows:
             state = broker.live_watch.instruments.get(row["symbol"])
             if state and -5 <= (now - state.at).total_seconds() <= 60:
                 live[row["symbol"]] = state.current.close
+                live_at[row["symbol"]] = state.at
         rules = await asyncio.to_thread(saved_rules, broker.engine, [row["symbol"] for row in rows])
-        alerts = evaluate(rows, {k: v for k, v in rules.items() if v}, live, self.near_percent)
+        alerts = evaluate(rows, {k: v for k, v in rules.items() if v}, live, self.near_percent, live_at)
         if not alerts:
             return 0
         today = now.astimezone(KST).date().isoformat()

@@ -108,6 +108,8 @@ def watch_row(item, group, quote, candles, now):
         "return_pct": round(float((price / cost - 1) * 100), 2) if price and cost else None,
         "level": position_level(candles, price, item["currency"], now) if candles else None,
     }
+    if item.get("market"):
+        row["market"] = item["market"]
     return row
 
 
@@ -250,11 +252,13 @@ async def refresh_watch(broker, now, flow=None):
         if flow_pool is None and flow.configured() and flow.error:
             errors["flow"] = FLOW_FALLBACK
         pool = {}
+        ranked = None
         if isinstance(ranking, Exception):
             errors["candidates"] = "거래대금 순위를 조회하지 못했습니다."
         else:
             ranked_at = timestamp(ranking.get("rankedAt"))
             if ranked_at and timedelta(seconds=-60) <= now - ranked_at <= timedelta(days=7):
+                ranked = len(ranking["rankings"])
                 pool = {
                     row["symbol"]: row for row in ranking["rankings"]
                     if market_symbol(row.get("symbol"), "KRW") and row.get("currency") == "KRW"
@@ -333,7 +337,9 @@ async def refresh_watch(broker, now, flow=None):
     for row in rows:
         row["sell_review_price"] = sell_review_price(row, now)
         row["sell_target_price"] = sell_target_price(row, now)
-    rows.extend(select_candidates([make(row, "candidate") for row in pool.values()], now))
+    pool_rows = [make(row, "candidate") for row in pool.values()]
+    selected = select_candidates(pool_rows, now)
+    rows.extend(selected)
     broker.set_watch_symbols([
         row["symbol"] for row in rows if row["currency"] == "KRW" and row["symbol"].isdigit()
     ])
@@ -341,6 +347,24 @@ async def refresh_watch(broker, now, flow=None):
         row["stream_supported"] = row["symbol"] in broker.watch_symbols
     broker.watch_data = {
         "items": rows, "errors": errors, "holdings_at": broker.watch_holdings_at, "at": now.isoformat(),
+        # Scan coverage for the Telegram candidate report: ranked rows, eligible stocks, missing daily bars.
+        "scan": {"pool": CANDIDATE_POOL, "ranked": ranked, "eligible": len(pool_rows),
+                 "no_level": sum(1 for row in pool_rows if not row["level"]), "passed": len(selected)},
         "candidate_source": "flow" if flow_pool is not None else "ranking",
     }
     return broker.watch_data
+
+
+def watch_holdings_current(data, now):
+    at = timestamp(data["holdings_at"])
+    return "holdings" not in data["errors"] and at is not None and -60 <= (now - at).total_seconds() <= 600
+
+
+async def refresh_watch_if_due(account):
+    broker = account["broker"]
+    async with account["lock"]:
+        now = datetime.now(timezone.utc)
+        previous = timestamp(broker.watch_data["at"])
+        if not previous or (now - previous).total_seconds() >= WATCH_REFRESH_SECONDS:
+            await refresh_watch(broker, now)
+            account["holdings_retrieved_at"] = broker.watch_holdings_at
