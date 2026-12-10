@@ -145,7 +145,7 @@ def broker_at(now):
     return broker
 
 
-def test_monthly_run_fills_all_three_accounts(engine):
+def test_monthly_run_fills_every_account(engine):
     sp.start(engine, sp.StrategyStart(start_krw=10_000_000), NOW)
     results = asyncio.run(sp.run_all(broker_at(NOW), engine, NOW, inline))
     assert {r["outcome"] for r in results.values()} == {"filled"}
@@ -154,6 +154,8 @@ def test_monthly_run_fills_all_three_accounts(engine):
     assert "360750" in accounts["balanced_sp500"]["holdings"] and "360750" not in accounts["balanced"]["holdings"]
     assert len(accounts["sector_value"]["holdings"]) == 13          # 3 sectors + 10 stocks
     assert accounts["sector_value"]["holdings"]["091160"]["name"] == "이름091160"
+    assert set(accounts["us_growth"]["holdings"]) == {"133690", "360750", "305080", "411060"}
+    assert accounts["us_growth"]["holdings"]["133690"]["name"] == "TIGER 미국나스닥100"
     assert all(a["month_done"] == "2026-12" for a in accounts.values())
     view = sp.view(state)
     perf = view["accounts"]["balanced"]["performance"]
@@ -185,6 +187,29 @@ def test_value_data_failure_skips_only_that_strategy(engine, monkeypatch):
     assert results["balanced"]["outcome"] == "filled"
 
 
+def test_fixed_us_growth_weights():
+    assert st.FIXED["us_growth"] == {"133690": 0.4, "360750": 0.4, "305080": 0.1, "411060": 0.1}
+    assert st.targets(st.FIXED["us_growth"]) == {"133690": 40.0, "360750": 40.0, "305080": 10.0, "411060": 10.0}
+
+
+def test_strategy_added_later_gets_its_own_account(engine):
+    sp.start(engine, sp.StrategyStart(start_krw=10_000_000), NOW)
+    asyncio.run(sp.run_all(broker_at(NOW), engine, NOW, inline))
+    state = sp.load(engine)   # simulate a state saved before us_growth existed
+    del state["accounts"]["us_growth"]
+    del state["signal"]["weights"]["us_growth"]
+    for account in state["accounts"].values():
+        account["month_done"] = "2026-12"
+    sp.store(engine, state)
+    later = NOW + timedelta(hours=1)
+    state = sp.load(engine)
+    assert state["accounts"]["us_growth"]["month_done"] is None and sp.due(state, later)
+    assert sp.view(state)["accounts"]["us_growth"]["targets"]["133690"] == 0.4
+    results = asyncio.run(sp.run_all(broker_at(later), engine, later, inline, trigger="schedule"))
+    assert list(results) == ["us_growth"] and results["us_growth"]["outcome"] == "filled"
+    assert sp.load(engine)["accounts"]["balanced"]["month_done"] == "2026-12"
+
+
 def test_reset_while_running_drops_the_result(engine):
     sp.start(engine, sp.StrategyStart(), NOW)
     state = sp.load(engine)
@@ -213,7 +238,7 @@ def test_strategy_api(tmp_path, monkeypatch):
         assert client.get("/api/strategies").json()["strategies"] is None
         assert client.post("/api/strategies/run").status_code == 409
         started = client.post("/api/strategies/start", json={"start_krw": 5_000_000}).json()
-        assert started["strategies"]["auto"] is True and len(started["strategies"]["accounts"]) == 3
+        assert started["strategies"]["auto"] is True and len(started["strategies"]["accounts"]) == 4
         client.post("/api/strategies/run")
         for _ in range(100):
             state = client.get("/api/strategies").json()

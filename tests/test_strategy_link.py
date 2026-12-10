@@ -125,7 +125,7 @@ def test_link_api(tmp_path, monkeypatch):
     sp.JOBS.clear()
     with TestClient(main.app) as client:
         state = client.get("/api/strategy-link").json()
-        assert state["link"]["enabled"] is False and len(state["link"]["catalog"]) == 3
+        assert state["link"]["enabled"] is False and len(state["link"]["catalog"]) == 4
         assert client.post("/api/strategy-link/check").status_code == 409
         assert client.put("/api/strategy-link", json={"enabled": True, "sleeve_pct": 3}).status_code == 422
         client.put("/api/strategy-link", json={"enabled": True, "sleeve_pct": 15})
