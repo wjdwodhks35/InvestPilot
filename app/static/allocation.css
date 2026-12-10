@@ -38,3 +38,21 @@ tr[data-over="true"] td { font-weight: 700; }
 }
 .al-options input[type=radio] { width: 20px; height: 20px; min-height: 0 !important; margin: 0 !important; padding: 0; flex: none; accent-color: #202020; }
 .al-options label { justify-content: flex-start; text-align: left; }
+#st-job:empty, #st-chip:empty { display: none; }
+#st-job { padding: .6rem .8rem; border: 1px dashed #777; border-radius: 8px; }
+#st-chip[data-on="true"] { background: #202020; color: #fff; }
+.st-table td:first-child { min-width: 11rem; }
+.st-table td small { display: block; }
+.st-key { display: inline-block; width: 18px; height: 0; margin: 0 4px 3px 10px; vertical-align: middle; border-top: 3px solid currentColor; }
+.st-detail { margin-block: .6rem; }
+.st-detail ul { margin: .3rem 0; padding-left: 1.1rem; }
+.st-detail li { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .st-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .st-table, .st-table tbody { display: block; }
+  .st-table tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .4rem .75rem; padding: .75rem 0; border-bottom: 1px solid #d4d4d4; }
+  .st-table td { display: flex; flex-direction: column; padding: 0 !important; border: 0 !important; text-align: left !important; min-width: 0 !important; }
+  .st-table td:first-child { grid-column: 1 / -1; }
+  .st-table td:not(:first-child)::before { content: attr(data-label); font-size: 10px; color: #525252; }
+  #st-run, #st-refresh, #st-start-button { width: 100%; }
+}

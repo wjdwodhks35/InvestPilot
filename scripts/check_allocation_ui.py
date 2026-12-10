@@ -14,8 +14,14 @@ def serve():
     import uvicorn
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from tests.test_allocation_paper import PaperBroker
-    from app import main, real_orders
-    fake = PaperBroker()
+    from tests.test_strategy_paper import FakeNaver
+    from app import main, real_orders, strategy_paper
+
+    class Broker(PaperBroker):
+        def price_of(self, symbol):
+            return self.prices.get(symbol) or "10000"
+    strategy_paper.make_naver = FakeNaver
+    fake = Broker()
     fake.quote_time = None  # quotes stamped with the real clock
     owner = main.broker_accounts.get("owner")["broker"]
     owner.account = "1"
@@ -92,6 +98,19 @@ def main():
                         page.wait_for_function("document.querySelector('#al-paper-chip').textContent.includes('자동')")
                         page.locator("#al-paper-title").scroll_into_view_if_needed()
                         page.screenshot(path=str(artifacts / f"allocation-paper-{label}.png"), full_page=True)
+                        # Strategy accounts: start (or reset), run in the background, wait for the result.
+                        if not page.locator("#st-start-box").evaluate("d => d.open"):
+                            page.locator("#st-start-summary").click()
+                        page.locator("#st-start-button").click()
+                        page.wait_for_selector("#st-body:not([hidden])")
+                        page.locator("#st-run").click()
+                        page.wait_for_function("document.querySelector('#al-message').textContent.includes('작업이 끝났습니다')", timeout=30000)
+                        assert page.locator("#st-rows tr").count() == 3
+                        assert "실패" not in page.locator("#st-job").inner_text()
+                        page.locator("#st-details details").first.locator("summary").click()
+                        page.locator("#st-title").scroll_into_view_if_needed()
+                        page.screenshot(path=str(artifacts / f"strategies-{label}.png"), full_page=True)
+                        page.locator("#strategies").screenshot(path=str(artifacts / f"strategies-section-{label}.png"))
                         overflow = page.evaluate("document.documentElement.scrollWidth > window.innerWidth + 1")
                         assert not overflow, f"{label}: page scrolls sideways"
                         assert not errors, errors

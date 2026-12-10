@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="/static/material.css?v=monochrome">
   <link rel="stylesheet" href="/static/workspace.css?v=monochrome">
   <link rel="stylesheet" href="/static/rebalance.css?v=3">
-  <link rel="stylesheet" href="/static/allocation.css?v=1">
+  <link rel="stylesheet" href="/static/allocation.css?v=2">
 </head>
 <body>
 <main>
@@ -95,7 +95,7 @@
       <p id="al-cash" class="muted"></p>
       <form id="al-options" class="rb-after">
         <h3>자동 실행과 한도</h3>
-        <label class="rb-confirm"><input type="checkbox" name="auto"> 장중에 <span id="al-interval">30</span>분마다 모의 리밸런싱 자동 실행</label>
+        <label class="rb-confirm"><input type="checkbox" name="auto"> <span>장중에 <span id="al-interval">30</span>분마다 모의 리밸런싱 자동 실행</span></label>
         <label class="rb-confirm"><input type="checkbox" name="use_limits"> 자동 승인 모드와 같은 한도 적용 (실계좌 위임 전 미리 검증)</label>
         <div class="rb-settings-grid" id="al-limits">
           <label>1회 한도 (원)<input name="per_run_krw" type="number" min="10000" max="20000000" step="10000" value="500000"></label>
@@ -125,8 +125,46 @@
       </form>
     </details>
   </section>
+
+  <section aria-labelledby="st-title" id="strategies">
+    <div class="rb-heading">
+      <h2 id="st-title">5. 전략 모의투자 비교</h2>
+      <span id="st-chip" class="chip"></span>
+    </div>
+    <p class="helper">백테스트에서 고른 세 전략을 전략마다 따로 둔 가상 계좌로 나란히 굴립니다. 매달 첫 거래일 장중에 전날 종가로 신호를 계산하고(네이버 금융), 토스 시세로 가상 체결합니다. 실제 주문은 보내지 않습니다.</p>
+    <p id="st-job" role="status" aria-live="polite"></p>
+    <div id="st-empty"><p>아직 전략 모의투자를 시작하지 않았습니다.</p></div>
+    <div id="st-body" hidden>
+      <div class="table-wrap">
+        <table class="st-table">
+          <caption class="sr-only">전략별 성과와 비교 지수</caption>
+          <thead><tr><th scope="col">전략</th><th scope="col">평가금액</th><th scope="col">수익률</th><th scope="col">코스피</th><th scope="col">S&amp;P500</th><th scope="col">최대 낙폭</th><th scope="col">체결 / 비용</th></tr></thead>
+          <tbody id="st-rows"></tbody>
+        </table>
+      </div>
+      <figure class="al-chart-wrap">
+        <svg id="st-chart" viewBox="0 0 600 200" role="img" aria-labelledby="st-chart-title"><title id="st-chart-title">전략별 누적 수익률과 코스피</title></svg>
+        <figcaption id="st-legend" class="muted"></figcaption>
+      </figure>
+      <p id="st-signal" class="muted"></p>
+      <p class="rb-approve-row"><button type="button" id="st-run">지금 신호 계산하고 리밸런싱</button> <button type="button" id="st-refresh" class="outlined">평가금액 갱신</button></p>
+      <label class="rb-confirm"><input type="checkbox" id="st-auto"> <span>매달 첫 거래일에 자동 리밸런싱 (장중 <span id="st-interval">30</span>분마다 확인)</span></label>
+      <div id="st-details"></div>
+    </div>
+    <details id="st-start-box" open>
+      <summary id="st-start-summary">전략 모의투자 시작</summary>
+      <form id="st-start">
+        <div class="rb-settings-grid">
+          <label>전략별 시작 금액 (원)<input name="start_krw" type="number" min="1000000" step="1000000" value="10000000" required></label>
+        </div>
+        <label class="rb-confirm"><input type="checkbox" name="auto" checked> 매달 자동 리밸런싱</label>
+        <button type="submit" id="st-start-button">세 전략 시작</button>
+      </form>
+    </details>
+  </section>
 </main>
 <script src="/static/allocation.js?v=1" defer></script>
+<script src="/static/strategies.js?v=1" defer></script>
 <script src="/static/workspace.js?v=allocation" defer></script>
 <script src="/static/auth.js" defer></script>
 </body>
