@@ -122,6 +122,18 @@ def main():
                         assert page.locator("#rb-target-rows tr").count() >= 5   # sector ETFs, bond, world, S&P500
                         assert "10%" in page.locator("#rb-link-status").inner_text()
                         page.locator("#strategy-link").screenshot(path=str(artifacts / f"strategy-link-{label}.png"))
+                        if label == "desktop":   # automatic mode that follows the link
+                            form = page.locator("#rb-auto-form")
+                            form.locator("[name=follow_link]").check()
+                            assert page.locator("#rb-auto-allow-box").is_hidden()
+                            assert form.locator("[name=days]").input_value() == "365"
+                            form.locator("[name=min_cash_krw]").fill("0")
+                            form.locator("[name=confirm]").check()
+                            form.locator("button[type=submit]").click()
+                            page.wait_for_function("document.querySelector('#rb-auto-status').textContent.includes('유효')")
+                            assert "전략 연동 따라가기 (균형형 50 + S&P500 50, 계좌의 20%)" in page.locator("#rb-auto-mandate").inner_text()
+                            page.locator("#rb-auto-title").scroll_into_view_if_needed()
+                            page.screenshot(path=str(artifacts / "rebalance-follow-desktop.png"))
                         if label == "mobile":
                             page.locator("#rb-link-form [name=enabled]").uncheck()
                             page.get_by_role("button", name="연동 설정 저장").click()

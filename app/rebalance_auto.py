@@ -6,9 +6,12 @@ all of these hold:
 - the account's real-order switch is on,
 - an active, unexpired, not-stopped mandate exists for the connected Toss account and for
   exactly the target weights it was approved with (a change in account, symbols or weights
-  needs a new approval),
+  needs a new approval) -- or, for a mandate that follows the strategy link, the targets are the
+  ones the link wrote for the same strategy and sleeve (monthly and crash-rule changes keep it
+  valid; a person editing targets, protected symbols or the link does not),
 - no order of this account has an unknown outcome and Toss lists no open order.
-Orders are limited to the mandate's allowlist, per-run and daily amounts and minimum cash.
+Orders are limited to the mandate's allowlist (for a link-following mandate: the symbols the link
+targets, including dropped ones at 0%), per-run and daily amounts and minimum cash.
 Research, AI lab and paper engines must not import this module.
 """
 
@@ -44,20 +47,28 @@ def interval_minutes():
         return 15
 
 
+MAX_DAYS, MAX_FOLLOW_DAYS = 30, 365
+
+
 class MandateInput(BaseModel):
-    allowlist: list[str] = Field(min_length=1, max_length=50)
+    allowlist: list[str] = Field(default_factory=list, max_length=50)
+    follow_link: bool = False
     per_run_krw: int = Field(default=500_000, ge=10_000, le=20_000_000)
     daily_krw: int = Field(default=1_500_000, ge=10_000, le=50_000_000)
     min_cash_krw: int = Field(default=200_000, ge=0, le=1_000_000_000)
     min_cash_usd: float = Field(default=0, ge=0, le=10_000_000)
-    days: int = Field(default=7, ge=1, le=30)
+    days: int = Field(default=7, ge=1, le=MAX_FOLLOW_DAYS)
     confirm: bool
 
     @model_validator(mode="after")
     def daily_covers_run(self):
         if self.daily_krw < self.per_run_krw:
             raise ValueError("일일 한도는 1회 한도보다 작을 수 없습니다.")
-        self.allowlist = sorted({s.strip().upper() for s in self.allowlist})
+        if not self.follow_link and self.days > MAX_DAYS:
+            raise ValueError(f"고정 목표 위임은 {MAX_DAYS}일까지입니다.")
+        self.allowlist = [] if self.follow_link else sorted({s.strip().upper() for s in self.allowlist})
+        if not self.follow_link and not self.allowlist:
+            raise ValueError("자동으로 사고팔 종목을 하나 이상 고르세요.")
         return self
 
 
@@ -70,22 +81,61 @@ def fingerprint(settings):
     return hashlib.sha256(body.encode()).hexdigest()[:20]
 
 
+def link_written(settings, link):
+    """True when the targets are exactly what the strategy link last wrote."""
+    from app import strategy_link   # late: strategy_link -> paper engines -> this module (select)
+    return bool(link and link.get("written")) and settings.targets == link["written"] \
+        and settings.keep_untargeted and settings.band_pct == strategy_link.LINK_BAND
+
+
+def link_problem(mandate, settings, link):
+    follow = mandate["follow"]
+    if not link or not link["enabled"]:
+        return "전략 연동이 꺼져 있습니다. 연동을 켜고 새로 위임하세요."
+    if (link["strategy"], float(link["sleeve_pct"])) != (follow["strategy"], float(follow["sleeve_pct"])):
+        return "위임 후 연동 전략이나 계좌 비중이 바뀌었습니다. 새로 위임하세요."
+    if not link_written(settings, link):
+        return "목표 비중을 전략 연동이 아닌 방법으로 바꿨습니다. 새로 위임하세요."
+    if sorted(settings.protected) != sorted(mandate.get("protected") or []):
+        return "위임 후 보호 종목이 바뀌었습니다. 새로 위임하세요."
+    return None
+
+
+def allowed(mandate, settings):
+    return set(settings.targets) if mandate.get("follow") else set(mandate["allowlist"])
+
+
 # ---------------------------------------------------------------- storage
+
+def load_link(engine):
+    from app import strategy_link
+    return strategy_link.load(engine)
+
 
 def load(engine):
     with engine.db() as connection:
         return read_setting(connection, MANDATE_KEY, None), read_setting(connection, RUNS_KEY, [])
 
 
-def create_mandate(engine, data, settings, key, now):
+def create_mandate(engine, data, settings, key, now, link=None):
     if not data.confirm:
         raise real_orders.OrderRefused("자동 주문 위임 내용을 확인하고 승인하세요.")
     if not settings.targets:
         raise real_orders.OrderRefused("목표 비중을 먼저 저장하세요.")
+    follow = None
+    if data.follow_link:
+        if not link or not link["enabled"]:
+            raise real_orders.OrderRefused("전략 연동을 먼저 켜세요.")
+        if not link_written(settings, link):
+            raise real_orders.OrderRefused("지금 목표 비중이 전략 연동이 쓴 값과 다릅니다. '지금 신호 확인'으로 목표를 다시 맞춘 뒤 위임하세요.")
+        from app import strategies
+        follow = dict(strategy=link["strategy"], sleeve_pct=link["sleeve_pct"],
+                      name=strategies.STRATEGIES[link["strategy"]]["name"])
     outside = [s for s in data.allowlist if s not in settings.targets]
     if outside:
         raise real_orders.OrderRefused(f"허용 목록은 목표 종목 중에서 고르세요: {', '.join(outside)}")
     mandate = dict(id=uuid.uuid4().hex, status="active", account_key=key, fingerprint=fingerprint(settings),
+                   follow=follow, protected=list(settings.protected),
                    targets=settings.targets, band_pct=settings.band_pct, allowlist=data.allowlist,
                    per_run_krw=data.per_run_krw, daily_krw=data.daily_krw, min_cash_krw=data.min_cash_krw,
                    min_cash_usd=data.min_cash_usd, created_at=now.isoformat(),
@@ -114,7 +164,7 @@ def record(engine, entry):
     return entry
 
 
-def mandate_problem(mandate, settings, key, now):
+def mandate_problem(mandate, settings, key, now, link=None):
     """None when the mandate allows automatic orders right now, else the reason."""
     if not mandate:
         return "자동 주문 위임이 없습니다."
@@ -124,6 +174,8 @@ def mandate_problem(mandate, settings, key, now):
         return "자동 주문 위임이 만료되었습니다. 새로 위임하세요."
     if key is not None and mandate["account_key"] != key:
         return "위임한 토스 계좌와 지금 연결된 계좌가 다릅니다. 새로 위임하세요."
+    if mandate.get("follow"):
+        return link_problem(mandate, settings, link)
     if mandate["fingerprint"] != fingerprint(settings):
         return "위임 후 목표 종목·비중·허용 범위가 바뀌었습니다. 새로 위임하세요."
     return None
@@ -153,8 +205,9 @@ def select(plan, mandate, settings, budget, now, us_open):
     cash = {cur: Decimal(plan["cash"][cur]) for cur in ("KRW", "USD")}
     floor = {"KRW": Decimal(mandate["min_cash_krw"]), "USD": Decimal(str(mandate["min_cash_usd"]))}
     picks, skipped = [], []
+    permitted = allowed(mandate, settings)
     for order in plan["orders"]:  # already sells first, largest gap first
-        if order["symbol"] not in mandate["allowlist"]:
+        if order["symbol"] not in permitted:
             skipped.append((order, "허용 목록 밖 종목"))
             continue
         if not rebalance.market_open(order["market"], now, us_open):
@@ -206,7 +259,8 @@ async def _run(broker, engine, now, run, entry):
     key = rebalance.account_key(broker)
     settings, plans = await run(rebalance.load, engine)
     mandate, _ = await run(load, engine)
-    problem = mandate_problem(mandate, settings, key, now)
+    link = await run(load_link, engine)
+    problem = mandate_problem(mandate, settings, key, now, link)
     if problem:
         raise real_orders.OrderRefused(problem)
 
@@ -263,17 +317,39 @@ async def _run(broker, engine, now, run, entry):
         entry["reason"] = "응답을 받지 못한 주문이 있어 다음 자동 실행은 대사 후에 합니다."
 
 
-def status(mandate, runs, settings, key, now):
-    problem = mandate_problem(mandate, settings, key, now) if mandate else None
+def status(mandate, runs, settings, key, now, link=None):
+    problem = mandate_problem(mandate, settings, key, now, link) if mandate else None
     return dict(server_enabled=server_enabled(), interval_minutes=interval_minutes(),
                 mandate=mandate, active=bool(mandate) and problem is None, problem=problem, runs=runs[:10])
+
+
+def report(entry, previous=None):
+    """Telegram text for an automatic run worth telling the owner about, else None.
+
+    Sent orders always; a halt or error only when its reason differs from the previous run's."""
+    if entry["outcome"] == "sent":
+        lines = ["[InvestPilot] 자동 리밸런싱 주문을 보냈습니다."]
+        lines += [f"- {o['name']} {'매도' if o['side'] == 'SELL' else '매수'} {o['quantity']}주 ({o['state']})"
+                  for o in entry["sent"]]
+        if entry.get("reason"):
+            lines.append(entry["reason"])
+        return "\n".join(lines)
+    if entry["outcome"] in ("halted", "error"):
+        if previous and previous.get("outcome") == entry["outcome"] and previous.get("reason") == entry["reason"]:
+            return None
+        return f"[InvestPilot] 자동 리밸런싱이 멈췄습니다: {entry['reason']}"
+    if entry["outcome"] == "skipped" and "위임" in (entry.get("reason") or ""):
+        if previous and previous.get("reason") == entry["reason"]:
+            return None
+        return f"[InvestPilot] 자동 리밸런싱을 하지 못했습니다: {entry['reason']}"
+    return None
 
 
 class AutoRebalancer:
     """Background loop for the owner account. Started only when INVESTPILOT_AUTO_REBALANCE=true."""
 
-    def __init__(self, accounts, engine_for, set_user):
-        self.accounts, self.engine_for, self.set_user = accounts, engine_for, set_user
+    def __init__(self, accounts, engine_for, set_user, notify=None):
+        self.accounts, self.engine_for, self.set_user, self.notify = accounts, engine_for, set_user, notify
 
     async def loop(self):
         while True:
@@ -285,7 +361,14 @@ class AutoRebalancer:
                 engine = await asyncio.to_thread(self.engine_for, "owner")
                 with self.set_user("owner"):
                     async with account["lock"]:
-                        await run_once(account["broker"], engine, datetime.now(KST), asyncio.to_thread)
+                        _, before = await asyncio.to_thread(load, engine)
+                        entry = await run_once(account["broker"], engine, datetime.now(KST), asyncio.to_thread)
+                text = report(entry, before[0] if before else None)
+                if text and self.notify:
+                    try:
+                        await self.notify(text)
+                    except Exception as exc:
+                        log.warning("auto rebalance notify failed: %s", type(exc).__name__)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

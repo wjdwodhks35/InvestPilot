@@ -58,7 +58,7 @@ def test_enabling_rewrites_targets_keeps_other_holdings_and_notifies(engine):
     settings = rb.load(engine)[0]
     weights, _ = st.balanced_sp500(FakeNaver().history)
     assert settings.targets == sl.sleeve_targets(weights, 20) and settings.targets["360750"] == 10
-    assert settings.keep_untargeted and settings.band_pct == 0 and settings.max_plan_krw == 4_000_000
+    assert settings.keep_untargeted and settings.band_pct == sl.LINK_BAND and settings.max_plan_krw == 4_000_000
     assert "월간 신호" in event["reason"]
     text = notes.sent[0]
     assert "계좌의 20%" in text and "직접 승인" in text and "https://example.test/rebalance" in text
@@ -86,7 +86,9 @@ def test_crash_switch_moves_domestic_part_to_bonds(engine, monkeypatch):
     tomorrow = NOW + timedelta(days=1)
     event = check(engine, tomorrow, notes)
     assert event["escaped"] and "5거래일" in event["reason"]
-    assert rb.load(engine)[0].targets == {"148070": 5.0, "360750": 5.0}
+    targets = rb.load(engine)[0].targets   # dropped sector ETFs stay at 0% so they get sold
+    assert {s: p for s, p in targets.items() if p} == {"148070": 5.0, "360750": 5.0}
+    assert all(targets[s] == 0 for s in targets if s in st.SECTORS or s == "251350")
     assert len(notes.sent) == 2 and "국고채" in notes.sent[1]
 
 
@@ -96,7 +98,7 @@ def test_changing_strategy_or_turning_off(engine):
     sl.save_settings(engine, sl.LinkSettings(enabled=True, strategy="balanced", sleeve_pct=30))
     check(engine)
     targets = rb.load(engine)[0].targets
-    assert "360750" not in targets and sum(targets.values()) == pytest.approx(30, abs=0.1)
+    assert targets["360750"] == 0 and sum(targets.values()) == pytest.approx(30, abs=0.1)
     sl.save_settings(engine, sl.LinkSettings(enabled=False, strategy="balanced", sleeve_pct=30))
     assert check(engine, NOW + timedelta(days=40)) is None
     assert rb.load(engine)[0].targets == targets      # turning off leaves the targets as they are
@@ -159,3 +161,112 @@ def test_link_keeps_protected_symbols(engine):
     check(engine)
     settings = rb.load(engine)[0]
     assert settings.protected == ["360750"] and "360750" in settings.targets
+
+
+# ---------------------------------------------------------------- dropped symbols and auto mode
+
+def test_dropped_symbols_get_zero_then_retire():
+    written, managed = sl.with_exits({"A1": 5.0}, {"B1": "2026-10", "C1": "2026-09"}, "2026-12")
+    assert written == {"A1": 5.0, "B1": 0.0} and managed == {"A1": "2026-12", "B1": "2026-10"}
+
+
+def test_plan_sells_a_dropped_holding_and_ignores_unheld_zero_targets(engine):
+    rb.save_settings(engine, rb.RebalanceSettings(targets={"360750": 10.0, "091160": 0.0, "091170": 0.0},
+                                                  keep_untargeted=True, band_pct=0.5))
+    broker = FakeBroker(items=[holding("091160", "반도체", "KRW", "10", "10000"),
+                               holding("005930", "삼성전자", "KRW", "10", "70000")],
+                        cash={"KRW": "1000000", "USD": "0"}, prices={"360750": "20000"})
+    plan = asyncio.run(rb.create_plan(broker, engine, NOW, inline))
+    symbols = {p["symbol"] for p in plan["positions"]}
+    assert "091170" not in symbols
+    sells = {o["symbol"]: o["quantity"] for o in plan["orders"] if o["side"] == "SELL"}
+    assert sells == {"091160": 10} and broker.sent == []
+
+
+def follow_mandate(engine, **change):
+    from app import rebalance_auto as auto
+    data = dict(follow_link=True, per_run_krw=1_000_000, daily_krw=2_000_000, min_cash_krw=0, days=365,
+                confirm=True)
+    data.update(change)
+    settings, _ = rb.load(engine)
+    return auto.create_mandate(engine, auto.MandateInput(**data), settings, "acct", NOW, sl.load(engine))
+
+
+def problem(engine, now=NOW):
+    from app import rebalance_auto as auto
+    mandate, _ = auto.load(engine)
+    return auto.mandate_problem(mandate, rb.load(engine)[0], "acct", now, sl.load(engine))
+
+
+def test_follow_mandate_survives_strategy_changes_but_not_manual_edits(engine, monkeypatch):
+    from app import rebalance_auto as auto
+    from app import real_orders as ro
+    with pytest.raises(ro.OrderRefused, match="전략 연동"):
+        follow_mandate(engine)
+    sl.save_settings(engine, sl.LinkSettings(enabled=True, sleeve_pct=10))
+    check(engine)
+    created = follow_mandate(engine)
+    assert created["follow"]["strategy"] == "balanced_sp500" and created["follow"]["sleeve_pct"] == 10 and created["allowlist"] == []
+    assert problem(engine) is None
+    # Crash switch rewrites the targets: still valid, and the dropped ETFs are allowed to be sold.
+    monkeypatch.setattr(FakeNaver, "kospi", crash_series(-0.09))
+    tomorrow = NOW + timedelta(days=1)
+    assert check(engine, tomorrow)["escaped"]
+    settings = rb.load(engine)[0]
+    assert problem(engine, tomorrow) is None
+    assert auto.allowed(auto.load(engine)[0], settings) == set(settings.targets) and "091160" in settings.targets
+    # Next month's signal: still valid.
+    monkeypatch.setattr(FakeNaver, "kospi", None)
+    check(engine, NOW + timedelta(days=40))
+    assert problem(engine, NOW + timedelta(days=40)) is None
+    # A person edits targets, protected symbols, or the link: re-approval needed.
+    edited = {**settings.targets, "005930": 5}
+    rb.save_settings(engine, rb.RebalanceSettings(targets=edited, keep_untargeted=True, band_pct=sl.LINK_BAND))
+    assert "전략 연동이 아닌" in problem(engine)
+    check(engine, NOW + timedelta(days=40), force=True)
+    assert problem(engine) is None
+    rb.save_protected(engine, rb.ProtectedInput(symbols=["005930"]))
+    assert "보호 종목" in problem(engine)
+    rb.save_protected(engine, rb.ProtectedInput(symbols=[]))
+    assert problem(engine) is None
+    sl.save_settings(engine, sl.LinkSettings(enabled=True, sleeve_pct=20))
+    assert "비중이 바뀌었" in problem(engine)
+
+
+def test_follow_mandate_days_and_fixed_limit():
+    from app import rebalance_auto as auto
+    from pydantic import ValidationError
+    assert auto.MandateInput(follow_link=True, days=365, confirm=True).allowlist == []
+    with pytest.raises(ValidationError):
+        auto.MandateInput(allowlist=["005930"], days=31, confirm=True)
+    with pytest.raises(ValidationError):
+        auto.MandateInput(days=7, confirm=True)
+
+
+def test_auto_run_follows_the_link_without_reapproval(engine, monkeypatch):
+    from app import rebalance_auto as auto
+    from app import real_orders as ro
+    monkeypatch.setenv("INVESTPILOT_REAL_ORDERS", "true")
+    monkeypatch.setenv("INVESTPILOT_AUTO_REBALANCE", "true")
+    ro.save_settings(engine, ro.RealOrderSettings(enabled=True))
+    sl.save_settings(engine, sl.LinkSettings(enabled=True, sleeve_pct=20))
+    check(engine)
+    broker = FakeBroker(items=[holding("005930", "삼성전자", "KRW", "60", "70000")],
+                        cash={"KRW": "6000000", "USD": "0"}, prices={s: "10000" for s in st.NAMES})
+    settings, _ = rb.load(engine)
+    auto.create_mandate(engine, auto.MandateInput(follow_link=True, per_run_krw=5_000_000, daily_krw=5_000_000,
+                                                  min_cash_krw=0, days=365, confirm=True),
+                        settings, rb.account_key(broker), NOW, sl.load(engine))
+    entry = asyncio.run(auto.run_once(broker, engine, NOW, inline))
+    assert entry["outcome"] == "sent", entry
+    sent = {b["symbol"] for _, _, b in broker.sent}
+    assert "360750" in sent and "005930" not in sent
+
+
+def test_auto_report_messages():
+    from app import rebalance_auto as auto
+    sent = dict(outcome="sent", reason=None, sent=[dict(name="TIGER 미국S&P500", side="BUY", quantity=3, state="체결")])
+    assert "TIGER 미국S&P500 매수 3주" in auto.report(sent)
+    halted = dict(outcome="halted", reason="미체결 주문", sent=[])
+    assert "멈췄습니다" in auto.report(halted) and auto.report(halted, halted) is None
+    assert auto.report(dict(outcome="nothing", reason="범위 안", sent=[])) is None

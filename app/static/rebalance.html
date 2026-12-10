@@ -119,11 +119,12 @@
       <h2 id="rb-auto-title">4. 자동 승인 모드</h2>
       <span id="rb-auto-chip" class="chip"></span>
     </div>
-    <p class="helper">기본은 위의 수동 승인입니다. 자동 승인은 아래 내용을 미리 위임해 두면 서버가 목표 비중에서 벗어난 만큼만 한도 안에서 주문합니다. 계좌·목표 종목·비중·허용 범위가 바뀌면 위임이 무효가 되고, 미체결이나 결과를 모르는 주문이 있으면 멈춥니다. 서버 스위치 <code>INVESTPILOT_AUTO_REBALANCE</code>가 꺼져 있으면 자동 주문은 나가지 않습니다.</p>
+    <p class="helper">기본은 위의 수동 승인입니다. 자동 승인은 아래 내용을 미리 위임해 두면 서버가 목표 비중에서 벗어난 만큼만 한도 안에서 주문합니다. 계좌·목표 종목·비중·허용 범위가 바뀌면 위임이 무효가 됩니다. 단, "전략 연동 따라가기"로 위임하면 전략 연동이 바꾸는 목표(매달 신호, 급락 대피·복귀)는 다시 승인하지 않아도 따라가고, 사람이 목표·보호 종목·연동 설정을 바꿀 때만 무효가 됩니다. 미체결이나 결과를 모르는 주문이 있으면 멈춥니다. 서버 스위치 <code>INVESTPILOT_AUTO_REBALANCE</code>가 꺼져 있으면 자동 주문은 나가지 않습니다.</p>
     <p id="rb-auto-status" role="status"></p>
     <div id="rb-auto-mandate" class="rb-after" hidden></div>
     <form id="rb-auto-form">
-      <fieldset>
+      <label class="rb-confirm"><input type="checkbox" name="follow_link"> <span>전략 연동 따라가기: 전략 연동이 쓰는 목표를 그대로 따라 사고팝니다 (허용 종목 = 전략 목표 종목, 위임 기간 최대 365일)</span></label>
+      <fieldset id="rb-auto-allow-box">
         <legend>자동으로 사고팔 수 있는 종목</legend>
         <div id="rb-auto-allow" class="rb-allow"></div>
       </fieldset>
@@ -134,7 +135,7 @@
         <label>최소 현금 USD ($)<input name="min_cash_usd" type="number" min="0" step="1" value="0" required></label>
         <label>위임 기간 (일)<input name="days" type="number" min="1" max="30" step="1" value="7" required></label>
       </div>
-      <label class="rb-confirm"><input type="checkbox" name="confirm" required> 지금 저장된 목표 비중으로 되돌리는 주문을 위 한도 안에서 승인 없이 보내는 것에 동의합니다.</label>
+      <label class="rb-confirm"><input type="checkbox" name="confirm" required> 지금 저장된 목표 비중(전략 연동 따라가기면 앞으로 연동이 쓰는 목표 비중)으로 되돌리는 주문을 위 한도 안에서 승인 없이 보내는 것에 동의합니다.</label>
       <button type="submit">자동 주문 위임</button>
     </form>
     <p class="rb-approve-row"><button type="button" id="rb-auto-stop" class="outlined">자동 주문 정지</button> <button type="button" id="rb-auto-run" class="outlined">지금 자동 실행</button></p>
