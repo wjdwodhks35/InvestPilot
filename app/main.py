@@ -382,6 +382,23 @@ async def resolve_rebalance_order(plan_id: str, order_id: str, resolution: rebal
     return rebalance.view(plan)
 
 
+@app.get("/api/rebalance/auto/overview")
+async def rebalance_auto_overview(request: Request):
+    """Dashboard light: is automatic trading really running? Reads stored state only."""
+    user = request_user(request)
+    broker = broker_accounts.get(user)["broker"]
+    settings, _ = await asyncio.to_thread(rebalance.load, engine)
+    order_settings, _ = await asyncio.to_thread(real_orders.load, engine)
+    mandate, runs = await asyncio.to_thread(rebalance_auto.load, engine)
+    link = await asyncio.to_thread(rebalance_auto.load_link, engine)
+    try:
+        key = rebalance.account_key(broker)
+    except rebalance.PlanError:
+        key = None
+    return rebalance_auto.overview(order_settings["enabled"], mandate, runs, settings, key,
+                                   datetime.now(timezone.utc), link, owner=user == "owner")
+
+
 @app.post("/api/rebalance/auto/mandate")
 async def create_rebalance_mandate(data: rebalance_auto.MandateInput, request: Request):
     broker = broker_accounts.get(request_user(request))["broker"]

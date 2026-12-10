@@ -369,6 +369,33 @@ def status(mandate, runs, settings, key, now, link=None):
                 mandate=mandate, active=bool(mandate) and problem is None, problem=problem, runs=runs[:10])
 
 
+def overview(account_enabled, mandate, runs, settings, key, now, link=None, owner=True):
+    """Dashboard light: on only when the background loop would actually send orders now.
+
+    `key` is None when no Toss account is connected. The reason names the first switch that is off."""
+    checks = [
+        ("server_orders", "서버 실주문 스위치", real_orders.server_enabled(),
+         "서버 실주문 스위치(INVESTPILOT_REAL_ORDERS)가 꺼져 있습니다."),
+        ("server_auto", "서버 자동 매매 스위치", server_enabled(),
+         "서버 자동 매매 스위치(INVESTPILOT_AUTO_REBALANCE)가 꺼져 있습니다."),
+        ("owner", "소유자 계정", owner, "자동 매매는 소유자 계정에서만 돌아갑니다."),
+        ("account", "계정 실주문 스위치", bool(account_enabled), "계정의 실주문 승인 모드가 꺼져 있습니다."),
+        ("broker", "토스 계좌 연결", key is not None, "토스 계좌가 연결되지 않았습니다."),
+    ]
+    problem = mandate_problem(mandate, settings, key, now, link) if key is not None else None
+    checks.append(("mandate", "자동 주문 위임", key is not None and problem is None,
+                   problem or "토스 계좌를 연결한 뒤 위임 상태를 확인합니다."))
+    failed = next((c for c in checks if not c[2]), None)
+    last = runs[0] if runs else None
+    view = dict(
+        on=failed is None, reason=failed[3] if failed else None, interval_minutes=interval_minutes(),
+        checks=[dict(id=i, label=label, ok=ok) for i, label, ok, _ in checks],
+        expires_at=mandate["expires_at"] if mandate and failed is None else None,
+        follow=((mandate.get("follow") or {}).get("name") if failed is None else None),
+        last_run=dict(at=last["at"], outcome=last["outcome"], reason=last.get("reason")) if last else None)
+    return view
+
+
 def report(entry, previous=None):
     """Telegram text for an automatic run worth telling the owner about, else None.
 
