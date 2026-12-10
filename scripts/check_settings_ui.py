@@ -58,6 +58,9 @@ def check_market_data(page,artifacts,label):
     """Save KRX/KIS keys through the real API; the provider test is mocked."""
     page.reload();page.wait_for_function("document.getElementById('md-status').textContent.includes('키 3개')")
     assert page.locator('#md-test').is_disabled() and page.locator('#md-disconnect').is_disabled()
+    assert page.locator('#md-krx-link').get_attribute('href')=='https://openapi.krx.co.kr/'
+    assert page.locator('#md-kis-link').get_attribute('href')=='https://apiportal.koreainvestment.com/'
+    assert page.locator('#md-krx-link').is_visible() and page.locator('#md-kis-link').is_visible()
     page.locator('#md-krx').fill('synthetic-krx');page.locator('#md-kis-key').fill('synthetic-kis')
     page.locator('#md-kis-secret').fill('synthetic-kis-secret')
     page.get_by_role('button',name='키 저장',exact=True).click()
