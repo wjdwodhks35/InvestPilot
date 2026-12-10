@@ -9,7 +9,9 @@ while the server switch (INVESTPILOT_REAL_ORDERS) and the account's real-order s
 from app.real_orders are both on. Research, AI lab and paper engines must not import it.
 """
 
+import asyncio
 import hashlib
+import logging
 import re
 import uuid
 from datetime import datetime, timedelta
@@ -23,6 +25,8 @@ from app.portfolio import exchange_rate
 
 SETTINGS_KEY = "rebalance_settings"
 PROTECTED_KEY = "rebalance_protected"
+NAMES_KEY = "rebalance_names"
+NAME_LIMIT = 1000
 PLANS_KEY = "rebalance_plans"
 PLAN_LIMIT = 20
 PLAN_TTL = timedelta(minutes=5)
@@ -39,6 +43,7 @@ NOT_SENT = {"planned", "price_moved", "stale_quote", "waiting_cash", "refused", 
 STALE_SECONDS = 60
 RECONCILE_AFTER = timedelta(minutes=10)
 ZERO = Decimal(0)
+log = logging.getLogger(__name__)
 
 
 class RebalanceSettings(BaseModel):
@@ -129,6 +134,53 @@ def save_settings(engine, settings):
         write_setting(connection, SETTINGS_KEY, settings.model_dump(exclude={"protected"}))
         protected = read_setting(connection, PROTECTED_KEY, [])
     return {**settings.model_dump(), "protected": protected}
+
+
+# ---------------------------------------------------------------- display names
+
+def known_names(engine):
+    with engine.db() as connection:
+        return read_setting(connection, NAMES_KEY, {})
+
+
+def remember_names(engine, mapping):
+    """Keep symbol -> display name (from holdings, strategy signals or Toss stock info)."""
+    fresh = {s: n.strip() for s, n in (mapping or {}).items() if s and isinstance(n, str) and n.strip() and n.strip() != s}
+    if not fresh:
+        return
+    with engine.db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        names = read_setting(connection, NAMES_KEY, {})
+        if all(names.get(s) == n for s, n in fresh.items()):
+            return
+        names = {**{s: n for s, n in names.items() if s not in fresh}, **fresh}
+        write_setting(connection, NAMES_KEY, dict(list(names.items())[-NAME_LIMIT:]))
+
+
+async def names_for(broker, engine, symbols, run):
+    """Names for `symbols`; unknown ones are looked up in Toss stock info (read-only, best effort)."""
+    names = await run(known_names, engine)
+    missing = sorted({s for s in symbols if s and s not in names})
+    found = {}
+    try:
+        async with asyncio.timeout(5):
+            for start in range(0, len(missing), 200):
+                rows = await broker.read("/api/v1/stocks", params={"symbols": ",".join(missing[start:start + 200])})
+                found.update({r.get("symbol"): r.get("name") for r in rows or [] if isinstance(r, dict)})
+    except Exception as exc:  # names are cosmetic: show the code instead
+        log.info("stock names lookup failed: %s", type(exc).__name__)
+    if found:
+        await run(remember_names, engine, found)
+        names = {**names, **{s: n for s, n in found.items() if isinstance(n, str) and n}}
+    return {s: names[s] for s in symbols if s in names}
+
+
+async def held_symbols(broker, engine, run):
+    """The account's holdings as (symbol, name), for choosing protected symbols. Read-only."""
+    items = (await broker.read("/api/v1/holdings", account=True)).get("items", [])
+    held = [dict(symbol=i.get("symbol"), name=i.get("name") or i.get("symbol")) for i in items if i.get("symbol")]
+    await run(remember_names, engine, {h["symbol"]: h["name"] for h in held})
+    return held
 
 
 def save_protected(engine, data):
@@ -299,7 +351,8 @@ def analyze(raw, settings, now):
     for symbol in settings.targets:
         if symbol not in rows:
             quote = quotes.get(symbol) or {}
-            rows[symbol] = dict(symbol=symbol, name=symbol, currency=quote.get("currency"),
+            rows[symbol] = dict(symbol=symbol, name=(raw.get("names") or {}).get(symbol, symbol),
+                                currency=quote.get("currency"),
                                 quantity=ZERO, price=dec(quote.get("lastPrice")))
 
     def factor(currency):
@@ -469,7 +522,9 @@ async def create_plan(broker, engine, now, run, source="manual"):
     key = account_key(broker)
     settings, _ = await run(load, engine)
     raw = await read_account(broker, settings.targets)
+    raw["names"] = await run(known_names, engine)
     plan = analyze(raw, settings, now)
+    await run(remember_names, engine, {p["symbol"]: p["name"] for p in plan["positions"]})
     plan.update(id=uuid.uuid4().hex, created_at=now.isoformat(), expires_at=(now + PLAN_TTL).isoformat(),
                 status="preview", settings=settings.model_dump(), account_key=key, source=source)
     # Keep the plan-time balance so fills can be applied to it later.
