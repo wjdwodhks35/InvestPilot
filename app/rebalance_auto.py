@@ -279,10 +279,13 @@ async def _run(broker, engine, now, run, entry):
             entry["outcome"] = "halted"
             entry["reason"] = "결과를 모르는 주문이 있어 멈췄습니다. 주문 내역 확인(대사)이 필요합니다."
             return
-    open_orders = (await broker.read("/api/v1/orders", account=True, params={"status": "OPEN"}))["orders"]
+    open_orders = await rebalance.read_open_orders(broker)
     if open_orders:
+        names = ((link or {}).get("signal") or {}).get("names") or {}
         entry["outcome"] = "halted"
-        entry["reason"] = f"토스에 미체결 주문이 {len(open_orders)}건 있어 멈췄습니다. 체결이나 취소 뒤 다시 실행합니다."
+        entry["reason"] = (f"토스에 미체결 주문이 {len(open_orders)}건 있어 이번에는 주문하지 않았습니다: "
+                           f"{rebalance.describe_open_orders(open_orders, names)}. "
+                           "토스 앱에서 체결되거나 취소되면 다음 점검 때 다시 진행합니다.")
         return
 
     budget = min(Decimal(mandate["per_run_krw"]), Decimal(settings.max_plan_krw),

@@ -277,3 +277,15 @@ def test_overview_is_green_only_when_everything_allows_orders(engine, monkeypatc
     monkeypatch.setenv("INVESTPILOT_AUTO_REBALANCE", "true")
     ro.save_settings(engine, ro.RealOrderSettings(enabled=True))
     assert "정지" in view()["reason"]
+
+
+def test_open_orders_halt_names_the_orders_and_ignores_finished_ones(engine):
+    broker = FakeBroker(open_orders=[
+        {"orderId": "a", "symbol": "360750", "side": "BUY", "status": "PENDING", "quantity": "3"},
+        {"orderId": "b", "symbol": "005930", "side": "SELL", "status": "FILLED", "quantity": "1"}])
+    mandate(engine, broker)
+    entry = run(broker, engine)
+    assert entry["outcome"] == "halted"
+    assert "1건" in entry["reason"] and "360750 매수 3주 (PENDING)" in entry["reason"]
+    broker.open_orders = [{"orderId": "b", "symbol": "005930", "side": "SELL", "status": "CANCELED", "quantity": "1"}]
+    assert run(broker, engine)["outcome"] == "sent"
