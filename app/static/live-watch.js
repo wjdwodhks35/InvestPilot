@@ -321,7 +321,7 @@ function renderSellReview(items, holdingsAt, hasHoldingError) {
     else setSellNote(`축소 기준에 도달한 보유종목 ${signals.length}개`);
 }
 
-function renderPage({connection, items, errors, at, holdings_at: holdingsAt, alerts, real_orders: realOrders}) {
+function renderPage({connection, items, errors, at, holdings_at: holdingsAt, alerts, real_orders: realOrders, candidate_source: source}) {
     window.renderRealOrders?.(realOrders, () => requestMarket("GET"));
     const message = (connection.connected ? "토스 실시간 연결됨"
         : connection.stream_enabled && connection.configured ? "토스 실시간 연결 대기 중" : "토스 실시간 시세 설정 필요")
@@ -368,8 +368,9 @@ function renderPage({connection, items, errors, at, holdings_at: holdingsAt, ale
         ? `잔고 조회 ${time.format(new Date(holdingsAt))} · ${groups.holding.childElementCount}종목`
         : "토스 계좌를 연결하고 갱신하면 보유종목이 표시됩니다.";
     document.getElementById("candidate-note").textContent = at
-        ? `갱신 ${time.format(new Date(at))} · 거래대금 상위 15개에서 조건을 충족한 후보 ${candidateCount}개`
-        : "국내 거래대금 상위 15개 중 보통주를 분석합니다.";
+        ? `갱신 ${time.format(new Date(at))} · ${source === "flow"
+            ? "KRX 거래대금 증가와 외국인·기관 순매수 상위 종목" : "거래대금 상위 15개"}에서 조건을 충족한 후보 ${candidateCount}개`
+        : "국내 보통주의 거래대금과 외국인·기관 수급을 분석합니다.";
     if (connection.configured && !started && !refreshing) refreshMarket();
 }
 
