@@ -35,3 +35,19 @@
 @media (max-width: 620px) {
   .holding-signals-grid:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Automatic trading status light */
+.auto-status {
+  display: flex; align-items: flex-start; gap: .6rem; margin: 0 0 14px; padding: .65rem .85rem;
+  border: 1px solid var(--line, #d4d4d4); border-radius: 10px; color: inherit; text-decoration: none;
+}
+.auto-status-light {
+  flex: none; width: 12px; height: 12px; margin-top: .25rem; border-radius: 50%; background: #9ca3af;
+}
+.auto-status[data-state="on"] { border-color: #86efac; background: #f0fdf4; }
+.auto-status[data-state="on"] .auto-status-light { background: #16a34a; box-shadow: 0 0 0 4px #bbf7d0; }
+.auto-status[data-state="off"] .auto-status-light, .auto-status[data-state="unknown"] .auto-status-light { background: #9ca3af; }
+.auto-status-label { display: block; font-weight: 600; font-size: .95rem; }
+.auto-status[data-state="on"] .auto-status-label { color: #15803d; }
+.auto-status[data-state="off"] .auto-status-label { color: #525252; }
+.auto-status-detail { display: block; font-size: .8rem; color: #525252; white-space: pre-line; overflow-wrap: anywhere; margin-top: .15rem; }

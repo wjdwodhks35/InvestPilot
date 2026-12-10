@@ -213,10 +213,13 @@ def test_api_mandate_stop_run_and_reconcile(tmp_path, monkeypatch):
         ok = client.post("/api/rebalance/auto/mandate", json={"allowlist": ["005930", "000660"], "confirm": True})
         assert ok.status_code == 200 and ok.json()["status"] == "active"
         assert client.get("/api/rebalance").json()["auto"]["active"] is True
+        light = client.get("/api/rebalance/auto/overview").json()
+        assert light["on"] is False and "INVESTPILOT_AUTO_REBALANCE" in light["reason"]
         # The server switch is off: a direct run records the refusal and sends nothing.
         entry = client.post("/api/rebalance/auto/run").json()
         assert entry["outcome"] == "skipped" and "INVESTPILOT_AUTO_REBALANCE" in entry["reason"] and fake.sent == []
         monkeypatch.setenv("INVESTPILOT_AUTO_REBALANCE", "true")
+        assert client.get("/api/rebalance/auto/overview").json()["on"] is True
         entry = client.post("/api/rebalance/auto/run").json()
         # Default 1회 한도 ₩500,000: 7 shares of 005930 at ₩70,000; nothing left for the buy.
         assert entry["outcome"] == "sent" and [b["quantity"] for _, _, b in fake.sent] == ["7"]
@@ -236,3 +239,37 @@ def test_protected_symbols_need_a_new_mandate_and_are_not_traded(engine):
     mandate(engine, broker)
     entry = run(broker, engine)
     assert entry["outcome"] == "sent" and "005930" not in {b["symbol"] for _, _, b in broker.sent}
+
+
+def test_overview_is_green_only_when_everything_allows_orders(engine, monkeypatch):
+    broker = FakeBroker()
+    key = rb.account_key(broker)
+
+    def view(now=NOW, owner=True, k=key):
+        settings, _ = rb.load(engine)
+        mandate_, runs = auto.load(engine)
+        return auto.overview(ro.load(engine)[0]["enabled"], mandate_, runs, settings, k, now, owner=owner)
+
+    off = view()
+    assert off["on"] is False and "위임이 없습니다" in off["reason"]
+    mandate(engine, broker)
+    on = view()
+    assert on["on"] is True and on["reason"] is None and on["expires_at"] and on["last_run"] is None
+    assert all(c["ok"] for c in on["checks"])
+    assert "만료" in view(now=NOW + timedelta(days=8))["reason"]
+    assert view(owner=False)["reason"] == "자동 매매는 소유자 계정에서만 돌아갑니다."
+    assert "연결되지 않았습니다" in view(k=None)["reason"]
+    run(broker, engine)
+    assert view()["last_run"]["outcome"] == "sent"
+    ro.save_settings(engine, ro.RealOrderSettings(enabled=False))
+    assert "실주문 승인 모드" in view()["reason"]
+    monkeypatch.setenv("INVESTPILOT_AUTO_REBALANCE", "false")
+    assert "INVESTPILOT_AUTO_REBALANCE" in view()["reason"]
+    monkeypatch.setenv("INVESTPILOT_REAL_ORDERS", "false")
+    off = view()
+    assert "INVESTPILOT_REAL_ORDERS" in off["reason"] and off["expires_at"] is None
+    auto.stop(engine, NOW)
+    monkeypatch.setenv("INVESTPILOT_REAL_ORDERS", "true")
+    monkeypatch.setenv("INVESTPILOT_AUTO_REBALANCE", "true")
+    ro.save_settings(engine, ro.RealOrderSettings(enabled=True))
+    assert "정지" in view()["reason"]
