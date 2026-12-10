@@ -104,7 +104,7 @@
             const card = el("div", null, "al-sleeve"); card.dataset.key = key;
             const head = el("div", null, "al-sleeve-head");
             const label = el("label", "목표 비중 (%)");
-            const weight = el("input"); weight.name = "weight"; weight.type = "number"; weight.min = "0"; weight.max = "100"; weight.step = "0.5";
+            const weight = el("input"); weight.name = "weight"; weight.type = "number"; weight.min = "0"; weight.max = "100"; weight.step = "any"; weight.inputMode = "decimal";
             weight.value = sleeve.weight; weight.required = true; weight.setAttribute("aria-label", `${name} 목표 비중 (%)`);
             weight.addEventListener("input", updateTotal);
             label.append(weight);
