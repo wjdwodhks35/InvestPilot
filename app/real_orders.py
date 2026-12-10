@@ -194,6 +194,29 @@ def check_approval(record, approval, settings, records, now):
     return amount
 
 
+async def quote_price(broker, symbol, currency):
+    """Current price from GET /api/v1/prices (`lastPrice`, official spec), or None."""
+    quotes = await broker.read("/api/v1/prices", params={"symbols": symbol})
+    quote = next((q for q in quotes or [] if q.get("symbol") == symbol and q.get("currency") == currency), None)
+    try:
+        price = Decimal(str(quote["lastPrice"])) if quote else None
+    except (InvalidOperation, KeyError):
+        return None
+    return price if price is not None and price.is_finite() and price > 0 else None
+
+
+async def submit(broker, body):
+    """Send one approved LIMIT order. Returns (status, order_id, error) and never raises for
+    broker outcomes: refused (4xx) is final, unknown can be retried with the same clientOrderId."""
+    try:
+        result = await broker.trade("POST", "/api/v1/orders", body)
+    except OrderRefused as exc:
+        return "refused", None, str(exc)
+    except Exception:
+        return "unknown", None, "응답을 받지 못했습니다. 다시 승인하면 같은 주문으로 확인합니다."
+    return "sent", result["orderId"], None
+
+
 async def approve(broker, engine, proposal_id, approval, now, run):
     """Validate against live broker data, then submit one LIMIT DAY order.
 
@@ -205,12 +228,7 @@ async def approve(broker, engine, proposal_id, approval, now, run):
         raise OrderRefused("주문 제안을 찾을 수 없습니다.")
     check_approval(record, approval, settings, records, now)
 
-    quotes = await broker.read("/api/v1/prices", params={"symbols": record["symbol"]})
-    quote = next((q for q in quotes if q.get("symbol") == record["symbol"] and q.get("currency") == "KRW"), None)
-    try:
-        current = Decimal(str(quote["price"])) if quote else None
-    except (InvalidOperation, KeyError):
-        current = None
+    current = await quote_price(broker, record["symbol"], "KRW")
     if not current or abs(current - record["price"]) / record["price"] > MAX_PRICE_DRIFT:
         raise OrderRefused("제안 이후 가격이 1% 넘게 움직였습니다. 새 신호를 기다리세요.")
     if record["side"] == "SELL":
@@ -236,16 +254,12 @@ async def approve(broker, engine, proposal_id, approval, now, run):
         "orderType": "LIMIT", "timeInForce": "DAY",
         "quantity": str(record["approved_quantity"]), "price": str(record["price"]),
     }
-    try:
-        result = await broker.trade("POST", "/api/v1/orders", body)
-    except OrderRefused as exc:
-        return await run(update, engine, proposal_id, lambda r: {**r, "status": "refused", "error": str(exc)})
-    except Exception:
-        # Network outcome unknown: the same clientOrderId is idempotent for 10 minutes.
-        return await run(update, engine, proposal_id, lambda r: {
-            **r, "status": "unknown", "error": "응답을 받지 못했습니다. 다시 승인하면 같은 주문으로 확인합니다."})
-    return await run(update, engine, proposal_id, lambda r: {
-        **r, "status": "sent", "order_id": result["orderId"], "error": None})
+    # Network outcome unknown -> "unknown": the same clientOrderId is idempotent for 10 minutes.
+    status, order_id, error = await submit(broker, body)
+    change = {"status": status, "error": error}
+    if order_id:
+        change["order_id"] = order_id
+    return await run(update, engine, proposal_id, lambda r: {**r, **change})
 
 
 async def refresh(broker, engine, proposal_id, run):

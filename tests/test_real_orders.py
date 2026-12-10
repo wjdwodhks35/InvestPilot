@@ -26,7 +26,7 @@ class FakeBroker:
 
     async def read(self, path, account=False, client=None, params=None):
         if path == "/api/v1/prices":
-            return [{"symbol": params["symbols"], "currency": "KRW", "price": str(self.price)}]
+            return [{"symbol": params["symbols"], "currency": "KRW", "lastPrice": str(self.price)}]
         if path == "/api/v1/sellable-quantity":
             return {"sellableQuantity": self.sellable}
         if path == "/api/v1/buying-power":
