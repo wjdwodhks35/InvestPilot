@@ -107,7 +107,33 @@ def test_disabled_without_configuration(tmp_path, monkeypatch):
         monkeypatch.delenv(key, raising=False)
     m = alerts.AlertMonitor(Accounts(FakeBroker(Engine(tmp_path / "p.db"), [])))
     assert m.status() == {"telegram": False, "keep_awake": False, "near_percent": 2.0}
-    asyncio.run(m.loop())  # returns immediately
+    assert m.source == "unconfigured"
+
+    async def idle_then_configure():
+        task = asyncio.create_task(m.loop())
+        await asyncio.sleep(0.01)
+        assert not task.done()  # idles without network calls until a bot is connected
+        m.configure({"bot_token": "123:saved", "chat_id": "7"})
+        await asyncio.sleep(0.01)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+    monkeypatch.setattr(alerts, "CHECK_SECONDS", 3600)
+    monkeypatch.setattr(alerts, "IDLE_SECONDS", 0.001)
+    monkeypatch.setattr(alerts.AlertMonitor, "check", lambda self, client, now: asyncio.sleep(0, 0))
+    asyncio.run(idle_then_configure())
+    assert m.alerts_enabled and m.source == "saved"
+
+
+def test_saved_settings_override_environment(tmp_path, monkeypatch):
+    m = monitor(monkeypatch, FakeBroker(Engine(tmp_path / "p.db"), []))
+    assert m.source == "environment" and m.chat_id == "42"
+    m.configure({"bot_token": "999:saved", "chat_id": 555})
+    assert (m.token, m.chat_id, m.source) == ("999:saved", "555", "saved")
+    m.configure({"bot_token": "999:saved", "chat_id": ""})  # waiting for chat: keep env fallback
+    assert (m.token, m.source) == ("123:secret", "environment")
 
 
 def test_keep_awake_pings_health_every_ten_minutes(tmp_path, monkeypatch):
