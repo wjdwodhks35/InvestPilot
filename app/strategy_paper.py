@@ -89,7 +89,7 @@ def set_options(engine, options):
 
 # ---------------------------------------------------------------- signals
 
-async def compute_signal(now, progress=lambda message: None):
+async def compute_signal(now, progress=lambda message: None, need_value=True):
     """Target weights for every strategy from the previous close. Network: Naver only."""
     today = now.astimezone(KST).date()
     before = today.strftime("%Y%m%d")
@@ -97,12 +97,14 @@ async def compute_signal(now, progress=lambda message: None):
         naver = make_naver(client)
         progress("섹터 ETF 가격 이력을 받는 중")
         history, names = await strategy_data.etf_history(naver, before)
-        progress("가치+퀄리티 종목 데이터를 받는 중")
-        try:
-            picks = strategies.value_quality(await strategy_data.value_rows(naver, before, progress), today)
-            value_error = None if picks else "조건에 맞는 가치+퀄리티 종목이 없습니다."
-        except (strategy_data.DataError, httpx.HTTPError) as exc:
-            picks, value_error = [], str(exc) if isinstance(exc, strategy_data.DataError) else "종목 데이터를 받지 못했습니다."
+        picks, value_error = [], "가치+퀄리티 데이터를 받지 않았습니다."
+        if need_value:
+            progress("가치+퀄리티 종목 데이터를 받는 중")
+            try:
+                picks = strategies.value_quality(await strategy_data.value_rows(naver, before, progress), today)
+                value_error = None if picks else "조건에 맞는 가치+퀄리티 종목이 없습니다."
+            except (strategy_data.DataError, httpx.HTTPError) as exc:
+                value_error = str(exc) if isinstance(exc, strategy_data.DataError) else "종목 데이터를 받지 못했습니다."
     weights, info, errors = {}, {}, {}
     for key, build in (("balanced_sp500", lambda: strategies.balanced_sp500(history)),
                        ("balanced", lambda: strategies.balanced(history)),
@@ -133,10 +135,8 @@ async def kospi_closes(now):
     return strategies.closes(bars)
 
 
-async def update_crash(state, now):
-    """Daily check of the crash rule for the balanced + S&P500 account. Returns True when it switched."""
-    account = state["accounts"][strategies.CRASH_STRATEGY]
-    crash = account.setdefault("crash", new_crash())
+async def check_crash(crash, now):
+    """Daily crash-rule check on one crash record. Returns True when it switched (sets pending)."""
     today = now.astimezone(KST).date().isoformat()
     if crash["checked"] == today:
         return False
@@ -153,6 +153,12 @@ async def update_crash(state, now):
     crash.update(escaped=escaped, since=now.isoformat(), reason=reason, pending=True)
     crash["events"] = ([dict(at=now.isoformat(), escaped=escaped, reason=reason)] + crash["events"])[:20]
     return True
+
+
+async def update_crash(state, now):
+    """Daily check of the crash rule for the balanced + S&P500 account. Returns True when it switched."""
+    account = state["accounts"][strategies.CRASH_STRATEGY]
+    return await check_crash(account.setdefault("crash", new_crash()), now)
 
 
 def weights_for(key, account, signal):
