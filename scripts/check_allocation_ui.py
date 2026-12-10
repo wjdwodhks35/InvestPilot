@@ -105,7 +105,7 @@ def main():
                         page.wait_for_selector("#st-body:not([hidden])")
                         page.locator("#st-run").click()
                         page.wait_for_function("document.querySelector('#al-message').textContent.includes('작업이 끝났습니다')", timeout=30000)
-                        assert page.locator("#st-rows tr").count() == 3
+                        assert page.locator("#st-rows tr").count() == 4
                         assert "실패" not in page.locator("#st-job").inner_text()
                         page.locator("#st-details details").first.locator("summary").click()
                         page.locator("#st-title").scroll_into_view_if_needed()

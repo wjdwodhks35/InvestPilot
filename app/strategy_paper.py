@@ -46,7 +46,12 @@ class StrategyOptions(BaseModel):
 
 def load(engine):
     with engine.db() as connection:
-        return read_setting(connection, STATE_KEY, None)
+        state = read_setting(connection, STATE_KEY, None)
+    if state is not None:   # a strategy added after the start gets its own fresh account
+        for key in strategies.STRATEGIES:
+            if key not in state["accounts"]:
+                state["accounts"][key] = new_account(state["start_krw"], datetime.now(KST))
+    return state
 
 
 def store(engine, state, expect_id=None):
@@ -116,6 +121,8 @@ async def compute_signal(now, progress=lambda message: None, need_value=True):
             weights[key], info[key] = build()
         except ValueError as exc:
             errors[key] = str(exc)
+    for key, fixed in strategies.FIXED.items():
+        weights[key], info[key] = dict(fixed), {"fixed": True}
     for pick in picks:
         names[pick["code"]] = pick["name"]
     names = {**strategies.NAMES, **names}
@@ -159,6 +166,15 @@ async def update_crash(state, now):
     """Daily check of the crash rule for the balanced + S&P500 account. Returns True when it switched."""
     account = state["accounts"][strategies.CRASH_STRATEGY]
     return await check_crash(account.setdefault("crash", new_crash()), now)
+
+
+def add_fixed(signal):
+    """A signal stored before a fixed-weight strategy existed still covers it."""
+    for key, fixed in strategies.FIXED.items():
+        signal["weights"].setdefault(key, dict(fixed))
+        signal["info"].setdefault(key, {"fixed": True})
+    for symbol, name in strategies.NAMES.items():
+        signal["names"].setdefault(symbol, name)
 
 
 def weights_for(key, account, signal):
@@ -254,6 +270,7 @@ async def run_all(broker, engine, now, run, trigger="manual", progress=lambda me
     signal = state.get("signal")
     if signal is None or signal["date"] != today:
         signal = await compute_signal(now, progress)
+    add_fixed(signal)
     await update_crash(state, now)
     base, _ = await run(rebalance.load, engine)
     kospi = await kospi_now() or signal.get("kospi")
@@ -362,6 +379,8 @@ def view(state, signal_only=False):
     if state is None:
         return None
     signal = state.get("signal")
+    if signal:
+        add_fixed(signal)
     accounts = {}
     for key, meta in strategies.STRATEGIES.items():
         account = state["accounts"][key]
@@ -373,7 +392,8 @@ def view(state, signal_only=False):
                              trades=account["trades"][:30],
                              targets=(signal or {}).get("weights", {}).get(key),
                              info=(signal or {}).get("info", {}).get(key),
-                             error=(signal or {}).get("errors", {}).get(key), crash=account.get("crash"))
+                             error=(signal or {}).get("errors", {}).get(key), crash=account.get("crash"),
+                             added_at=account["started_at"] if account["id"] and account["started_at"][:10] > state["started_at"][:10] else None)
     return dict(id=state["id"], started_at=state["started_at"], start_krw=state["start_krw"], auto=state["auto"],
                 signal=dict(date=signal["date"], computed_at=signal["computed_at"], names=signal["names"])
                 if signal else None, accounts=accounts)

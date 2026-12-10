@@ -13,6 +13,7 @@
         {stroke: "#202020", width: 3, dash: ""},
         {stroke: "#525252", width: 2.5, dash: "7 4"},
         {stroke: "#7a7a7a", width: 2.5, dash: "2 4"},
+        {stroke: "#3d3d3d", width: 2, dash: "12 3 2 3"},
     ];
     const KOSPI_STYLE = {stroke: "#b5b5b5", width: 2, dash: ""};
     let polling = null;
@@ -70,6 +71,7 @@
         const box = el("details", null, "st-detail");
         box.append(el("summary", `${a.name} 자세히`));
         box.append(el("p", a.summary, "muted"));
+        if (a.added_at) box.append(el("p", `이 계좌는 ${a.added_at.slice(0, 10)}에 추가되어 그날부터 성과를 셉니다.`, "muted"));
         if (a.error) box.append(el("p", `이번 신호: ${a.error}`));
         if (a.info?.breadth != null) box.append(el("p", `시장 폭(200일선 위 섹터 비율) ${(a.info.breadth * 100).toFixed(0)}%`));
         if (a.crash) box.append(crashView(a.crash));
@@ -180,9 +182,9 @@
     $("st-start").addEventListener("submit", event => {
         event.preventDefault();
         const form = event.currentTarget;
-        if (!$("st-body").hidden && !window.confirm("세 전략의 모의투자 기록을 지우고 새로 시작할까요?")) return;
+        if (!$("st-body").hidden && !window.confirm("전략 모의투자 기록을 지우고 새로 시작할까요?")) return;
         act(event.submitter, () => call("/api/strategies/start", "POST", {start_krw: Number(form.start_krw.value), auto: form.auto.checked}))
-            .then(() => say("세 전략 모의 계좌를 시작했습니다. 지금 신호 계산하고 리밸런싱을 누르거나, 장중에 자동으로 시작됩니다."));
+            .then(() => say("전략 모의 계좌를 시작했습니다. 지금 신호 계산하고 리밸런싱을 누르거나, 장중에 자동으로 시작됩니다."));
     });
     $("st-run").addEventListener("click", event => act(event.currentTarget, () => call("/api/strategies/run", "POST")));
     $("st-refresh").addEventListener("click", event => act(event.currentTarget, () => call("/api/strategies/refresh", "POST")));

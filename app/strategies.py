@@ -9,6 +9,8 @@ Rules follow the pre-registered backtests in the project's backtest reports:
 - value+quality: KOSPI top 300 + KOSDAQ top 300 by market cap, 20-day average trading value
   >= 1bn KRW, EPS > 0, BPS > 0, debt ratio < 200%; rank(low PER) + rank(low PBR) + rank(high ROE),
   top 10, equal slots (unfilled slots stay cash).
+- US growth (미국 성장형): fixed Nasdaq-100 40 / S&P500 40 / US 10y treasury 10 / gold 10, KRW-listed
+  currency-exposed ETFs, monthly rebalance back to the fixed weights (backtest round 12, O1).
 """
 
 from datetime import date
@@ -18,8 +20,12 @@ SECTORS = {"091160": "반도체", "091170": "은행", "091180": "자동차", "10
            "117680": "철강", "117700": "건설", "139230": "중공업", "140710": "운송", "139260": "IT",
            "227540": "헬스케어", "244580": "바이오", "305540": "2차전지", "266360": "미디어엔터"}
 BOND, WORLD, SP500 = "148070", "251350", "360750"
+NASDAQ, US_BOND, GOLD = "133690", "305080", "411060"
 NAMES = {**{c: f"섹터 ETF({label})" for c, label in SECTORS.items()},
-         BOND: "KIWOOM 국고채10년", WORLD: "KODEX MSCI선진국", SP500: "TIGER 미국S&P500"}
+         BOND: "KIWOOM 국고채10년", WORLD: "KODEX MSCI선진국", SP500: "TIGER 미국S&P500",
+         NASDAQ: "TIGER 미국나스닥100", US_BOND: "TIGER 미국채10년선물", GOLD: "ACE KRX금현물"}
+# Strategies whose weights never depend on prices.
+FIXED = {"us_growth": {NASDAQ: 0.4, SP500: 0.4, US_BOND: 0.1, GOLD: 0.1}}
 LOOKBACKS = (63, 126, 252)
 VALUE_SLOTS = 10
 MIN_TRADING_VALUE = 1_000_000_000
@@ -32,6 +38,8 @@ STRATEGIES = {
                  "summary": "섹터 모멘텀 상위 5 70% + MSCI선진국 30%, 시장 폭만큼만 투자하고 나머지는 국고채. 백테스트 연 13.0%, -23% (2016~2026)."},
     "sector_value": {"name": "섹터 50 / 가치+퀄리티 50",
                      "summary": "섹터 모멘텀 상위 3 50% + 저PER·저PBR·고ROE 10종목 50%. 백테스트 +129%, -32% (2.6년, 낙관적)."},
+    "us_growth": {"name": "나스닥 40 / S&P500 40 / 미국채·금 20",
+                  "summary": "TIGER 미국나스닥100 40%, TIGER 미국S&P500 40%, TIGER 미국채10년선물 10%, ACE KRX금현물 10%(모두 환노출), 매월 비중 복원. 백테스트 연 16.5%, -23% (2017~2026, 기술주 강세 덕이 커서 사후 선택 위험 있음)."},
 }
 
 
