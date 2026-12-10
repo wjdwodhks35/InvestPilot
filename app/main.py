@@ -28,7 +28,7 @@ from app.market_data_settings import SECRET_NAME as MARKET_DATA_SECRET, create_m
 from app.market_flow import scanner as flow_scanner
 from app.dashboard_signals import MOVE_PERCENT, dashboard_signals
 from app.watch_market import WATCH_REFRESH_SECONDS, holding_assessment, refresh_watch, timestamp
-from app import real_orders, rebalance, rebalance_auto
+from app import real_orders, rebalance, rebalance_auto, allocation, paper_rebalance
 import httpx
 
 @asynccontextmanager
@@ -44,6 +44,7 @@ async def lifespan(app):
 async def web_lifespan(app):
     tasks=[asyncio.create_task(ai_experiment.loop(ai_snapshot)),asyncio.create_task(alert_monitor.loop())]
     if rebalance_auto.server_enabled(): tasks.append(asyncio.create_task(auto_rebalancer.loop()))
+    if paper_rebalance.server_enabled(): tasks.append(asyncio.create_task(paper_rebalancer.loop()))
     if collector.enabled: tasks.append(asyncio.create_task(collector.loop()))
     elif news_service.feeds: tasks.append(asyncio.create_task(news_service.loop()))
     try:
@@ -110,6 +111,7 @@ def as_user(user_id):
 
 
 auto_rebalancer=rebalance_auto.AutoRebalancer(broker_accounts,lambda user_id: account_runtime.get(user_id)['engine'],as_user)
+paper_rebalancer=paper_rebalance.PaperRebalancer(broker_accounts,lambda user_id: account_runtime.get(user_id)['engine'],as_user)
 
 @app.middleware('http')
 async def account_scope(request:Request,call_next):
@@ -494,6 +496,126 @@ async def refresh_rebalance(plan_id: str, request: Request):
 @app.post("/api/rebalance/{plan_id}/orders/{order_id}/cancel")
 async def cancel_rebalance_order(plan_id: str, order_id: str, request: Request):
     return await rebalance_call(request, rebalance.cancel, plan_id, order_id)
+
+
+# ---------------------------------------------------------------- target allocation and paper trading
+
+@app.get("/allocation")
+def allocation_page():
+    return FileResponse(static / "allocation.html")
+
+
+def last_real_rebalance(plans):
+    """When orders of a rebalancing plan last went to Toss (newest plan first)."""
+    for plan in plans:
+        if any(o.get("submitted_at") for o in plan.get("orders", [])):
+            return plan["created_at"]
+    return None
+
+
+@app.get("/api/allocation")
+async def allocation_state():
+    saved, applied_at = await asyncio.to_thread(allocation.load, engine)
+    settings, _ = await asyncio.to_thread(rebalance.load, engine)
+    return {"questions": allocation.QUESTIONS, "classes": allocation.CLASSES,
+            "profiles": {k: {"name": v["name"], "weights": v["weights"], "summary": v["summary"]}
+                         for k, v in allocation.PROFILES.items()},
+            "defaults": allocation.DEFAULT_SYMBOLS,
+            "allocation": saved.model_dump() if saved else None, "applied_at": applied_at,
+            "applied": allocation.applied_matches(saved, settings),
+            "targets": allocation.targets(saved) if saved else None}
+
+
+@app.post("/api/allocation/recommend")
+def recommend_allocation(answers: allocation.SurveyAnswers):
+    return allocation.recommend(answers)
+
+
+@app.put("/api/allocation")
+async def save_allocation(data: allocation.Allocation):
+    saved = await asyncio.to_thread(allocation.save, engine, data)
+    return {"allocation": saved.model_dump(), "targets": allocation.targets(saved)}
+
+
+@app.post("/api/allocation/apply")
+async def apply_allocation():
+    """Copies the targets into the rebalancing settings. Sends nothing."""
+    try:
+        settings = await asyncio.to_thread(allocation.apply, engine, datetime.now(timezone.utc))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return {"settings": settings.model_dump()}
+
+
+@app.post("/api/allocation/check")
+async def check_allocation(request: Request):
+    """Read-only: class weights of the real account against the saved allocation."""
+    saved, _ = await asyncio.to_thread(allocation.load, engine)
+    if saved is None:
+        raise HTTPException(409, "먼저 목표 자산 배분을 저장하세요.")
+    base, plans = await asyncio.to_thread(rebalance.load, engine)
+    settings = allocation.rebalance_settings(saved, base)
+    broker = broker_accounts.get(request_user(request))["broker"]
+    now = datetime.now(timezone.utc)
+    try:
+        raw = await rebalance.read_account(broker, settings.targets)
+        plan = rebalance.analyze(raw, settings, now)
+    except rebalance.PlanError as exc:
+        raise HTTPException(409, str(exc)) from None
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        raise HTTPException(502, "토스에서 계좌 정보를 확인하지 못했습니다. 연결 설정과 허용 IP를 확인하세요.") from None
+    result = allocation.drift(saved, plan["positions"], plan["cash_pct"], last_real_rebalance(plans), now)
+    return {**result, "total_krw": plan["total_krw"]}
+
+
+async def paper_call(action):
+    try:
+        return await action()
+    except rebalance.PlanError as exc:
+        raise HTTPException(409, str(exc)) from None
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        raise HTTPException(502, "토스에서 시세를 확인하지 못했습니다. 연결 설정과 허용 IP를 확인하세요.") from None
+
+
+async def paper_view():
+    state = await asyncio.to_thread(paper_rebalance.load, engine)
+    saved, _ = await asyncio.to_thread(allocation.load, engine)
+    return {"paper": paper_rebalance.view(state, saved), "server_enabled": paper_rebalance.server_enabled(),
+            "interval_minutes": paper_rebalance.interval_minutes()}
+
+
+@app.get("/api/paper")
+async def paper_state():
+    return await paper_view()
+
+
+@app.post("/api/paper/start")
+async def start_paper(data: paper_rebalance.PaperStart):
+    await asyncio.to_thread(paper_rebalance.start, engine, data, datetime.now(timezone.utc))
+    return await paper_view()
+
+
+@app.put("/api/paper/options")
+async def paper_options(options: paper_rebalance.PaperOptions):
+    await paper_call(lambda: asyncio.to_thread(paper_rebalance.set_options, engine, options))
+    return await paper_view()
+
+
+@app.post("/api/paper/run")
+async def run_paper(request: Request):
+    """Paper only: reads quotes, fills in the virtual account. Never reaches the order API."""
+    broker = broker_accounts.get(request_user(request))["broker"]
+    run = await paper_call(lambda: paper_rebalance.run_once(broker, engine, datetime.now(timezone.utc),
+                                                            asyncio.to_thread))
+    return {"run": run, **await paper_view()}
+
+
+@app.post("/api/paper/refresh")
+async def refresh_paper(request: Request):
+    broker = broker_accounts.get(request_user(request))["broker"]
+    await paper_call(lambda: paper_rebalance.refresh_value(broker, engine, datetime.now(timezone.utc),
+                                                           asyncio.to_thread))
+    return await paper_view()
 
 
 @app.get('/api/market/quotes')

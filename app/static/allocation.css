@@ -1,0 +1,40 @@
+#al-message:empty { display: none; }
+#al-message { padding: .6rem .8rem; border: 1px solid #777; border-radius: 8px; background: #f6f6f6; }
+.al-question { border: 1px solid #d4d4d4; border-radius: 10px; padding: .5rem .75rem; margin: 0 0 .6rem; }
+.al-question legend { font-weight: 600; font-size: 13px; padding: 0 .25rem; }
+.al-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); gap: 0 .75rem; }
+.al-options label { display: flex; align-items: center; gap: .4rem; min-height: 44px; margin: 0 !important; }
+.al-sleeves { display: grid; gap: .65rem; }
+.al-sleeve { border: 1px solid #bdbdbd; border-radius: 10px; padding: .75rem; }
+.al-sleeve-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: .5rem; }
+.al-sleeve-head h3 { margin: 0 0 .6rem; }
+.al-sleeve-head label { display: grid; margin: 0 !important; width: 9rem; }
+.al-sleeve-head input { margin-bottom: 0 !important; }
+.al-symbol { display: grid; grid-template-columns: minmax(6rem, 9rem) minmax(0, 1fr) auto; gap: .5rem; align-items: center; }
+.al-symbol input { margin: .3rem 0 !important; }
+.al-symbol button { min-height: 41px; white-space: nowrap; }
+.al-total { font-weight: 650; font-variant-numeric: tabular-nums; }
+.al-total[data-ok="false"] { text-decoration: underline wavy; }
+#al-applied:empty, #al-paper-chip:empty { display: none; }
+#al-applied[data-on="true"], #al-paper-chip[data-on="true"] { background: #202020; color: #fff; }
+.al-due { padding: .6rem .8rem; border: 2px solid #202020; border-radius: 8px; font-weight: 600; }
+.al-due[data-due="false"] { border: 1px dashed #777; font-weight: 400; }
+.al-due ul { margin: .3rem 0 0; padding-left: 1.1rem; font-weight: 400; }
+tr[data-over="true"] td { font-weight: 700; }
+.al-perf { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .5rem; margin-bottom: .75rem; }
+.al-perf div { padding: .75rem; background: #f2f2f2; border-radius: 9px; }
+.al-perf span { display: block; font-size: 11px; color: #525252; }
+.al-perf strong { font-size: 20px; font-variant-numeric: tabular-nums; letter-spacing: -.4px; }
+.al-chart-wrap { margin: 0 0 .75rem; }
+#al-chart { width: 100%; height: auto; border: 1px solid #d4d4d4; border-radius: 8px; background: #fff; }
+.al-key { display: inline-block; width: 18px; height: 0; margin: 0 4px 3px 8px; vertical-align: middle; border-top: 3px solid #202020; }
+.al-key-bench { border-top: 2px dashed #777; }
+#al-start-box { background: #fff; }
+@media (max-width: 600px) {
+  .al-symbol { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .al-symbol button { grid-column: 1 / -1; }
+  .al-sleeve-head label { width: 100%; }
+  .rb-approve-row button, #al-check, #al-start-button { width: 100%; }
+}
+.al-options input[type=radio] { width: 20px; height: 20px; min-height: 0 !important; margin: 0 !important; padding: 0; flex: none; accent-color: #202020; }
+.al-options label { justify-content: flex-start; text-align: left; }
