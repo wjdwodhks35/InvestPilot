@@ -232,7 +232,7 @@ def test_strategy_api(tmp_path, monkeypatch):
     owner = main.broker_accounts.get("owner")["broker"]
     monkeypatch.setattr(owner, "read", fake.read)
     monkeypatch.setattr(owner, "trade", fake.trade)
-    monkeypatch.setattr(rb.real_orders, "order_window", lambda now: True)
+    monkeypatch.setattr(rb.krx_calendar, "session", lambda calendar, now: rb.krx_calendar.Session(True))
     sp.JOBS.clear()
     with TestClient(main.app) as client:
         assert client.get("/api/strategies").json()["strategies"] is None

@@ -39,6 +39,8 @@ class FakeBroker:
         self.account = "1"
         self.quote_time = NOW          # None -> the real clock (browser check)
         self.history = []              # today's CLOSED orders
+        self.kr_calendar = None        # None -> a normal KRX day (09:00-15:30) on the quote date
+        self.kr_calendar_error = None
 
     def price_of(self, symbol):
         if symbol in self.prices:
@@ -78,6 +80,15 @@ class FakeBroker:
             return [{"symbol": s, "name": stock_names[s]} for s in params["symbols"].split(",") if s in stock_names]
         if path == "/api/v1/sellable-quantity":
             return {"sellableQuantity": next(i["quantity"] for i in self.items if i["symbol"] == params["symbol"])}
+        if path == "/api/v1/market-calendar/KR":
+            if self.kr_calendar_error:
+                raise self.kr_calendar_error
+            if self.kr_calendar is not None:
+                return self.kr_calendar
+            day = (self.quote_time or datetime.now(timezone.utc)).astimezone(KST).date().isoformat()
+            return {"today": {"date": day, "regularMarket": {"startTime": f"{day}T09:00:00+09:00",
+                                                             "endTime": f"{day}T15:30:00+09:00"}},
+                    "previousBusinessDay": {}, "nextBusinessDay": {}}
         if path == "/api/v1/market-calendar/US":
             return {"today": {"date": "2026-12-10", "dayMarket": None, "preMarket": None, "afterMarket": None,
                               "regularMarket": {"startTime": "2026-12-10T23:30:00+09:00",
@@ -405,7 +416,7 @@ def test_api_flow_previews_then_sends_only_on_approval(tmp_path, monkeypatch):
     monkeypatch.setattr(owner, "trade", fake.trade)
     monkeypatch.setattr(owner, "account", "1")
     fake.quote_time = None
-    monkeypatch.setattr(rb.real_orders, "order_window", lambda now: True)
+    monkeypatch.setattr(rb.krx_calendar, "session", lambda calendar, now: rb.krx_calendar.Session(True))
     with TestClient(main.app) as client:
         assert client.get("/rebalance").status_code == 200
         state = client.get("/api/rebalance").json()

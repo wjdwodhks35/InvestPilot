@@ -273,6 +273,7 @@ async def run_once(broker, engine, now, run, trigger="manual"):
         entry.update(outcome="skipped", reason=str(exc))
         return await run(record, engine, state, entry, None, now)
     us_open = rebalance.us_regular_open(market["calendar"], now) if market["calendar"] else False
+    kr = await rebalance.kr_session_for(broker, plan["orders"], now)   # fail closed, like real orders
     names = {h.symbol: h.name for s in allocation.sleeves for h in s.symbols if h.name} if allocation else {}
     for order in plan["orders"]:
         if order["name"] == order["symbol"]:
@@ -287,14 +288,14 @@ async def run_once(broker, engine, now, run, trigger="manual"):
         if budget <= 0:
             entry.update(outcome="skipped", reason="오늘 모의 자동 주문 일일 한도를 다 썼습니다.")
             return await run(record, engine, state, entry, market, now)
-        picks, skipped = select(plan, mandate, settings, budget, now, us_open)
+        picks, skipped = select(plan, mandate, settings, budget, now, us_open, kr)
     else:
         picks, skipped = [], []
         for order in plan["orders"]:
-            if rebalance.market_open(order["market"], now, us_open):
+            if rebalance.market_open(order["market"], now, us_open, kr):
                 picks.append((order, order["quantity"]))
             else:
-                skipped.append((order, "장 운영 시간이 아님"))
+                skipped.append((order, rebalance.closed_reason(order["market"], kr)))
     tax_rate = Decimal(str(settings.kr_sell_tax_pct)) / 100
     for order, quantity in picks:
         trade = fill(state, order, quantity, tax_rate, now, entry["id"])

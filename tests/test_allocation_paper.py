@@ -149,7 +149,7 @@ def test_paper_waits_for_market_hours_and_respects_limits(engine):
     night = PaperBroker()
     night.quote_time = NIGHT
     closed = run(night, engine, NIGHT)
-    assert closed["outcome"] == "skipped" and closed["reason"] == "장 운영 시간이 아님"
+    assert closed["outcome"] == "skipped" and "정규장" in closed["reason"]
     pr.set_options(engine, pr.PaperOptions(auto=True, limits=pr.Limits(per_run_krw=1_000_000, daily_krw=1_500_000,
                                                                       min_cash_krw=0)))
     first = run(PaperBroker(), engine)
@@ -195,7 +195,7 @@ def test_paper_api_never_reaches_the_order_api(tmp_path, monkeypatch):
     monkeypatch.setattr(owner, "read", fake.read)
     monkeypatch.setattr(owner, "trade", fake.trade)
     monkeypatch.setattr(owner, "account", "1")
-    monkeypatch.setattr(rb.real_orders, "order_window", lambda now: True)
+    monkeypatch.setattr(rb.krx_calendar, "session", lambda calendar, now: rb.krx_calendar.Session(True))
     with TestClient(main.app) as client:
         assert client.get("/allocation").status_code == 200
         state = client.get("/api/allocation").json()

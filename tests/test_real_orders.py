@@ -31,6 +31,10 @@ class FakeBroker:
             return {"sellableQuantity": self.sellable}
         if path == "/api/v1/buying-power":
             return {"currency": "KRW", "cashBuyingPower": self.power}
+        if path == "/api/v1/market-calendar/KR":
+            day = NOW.date().isoformat()
+            return {"today": {"date": day, "regularMarket": {"startTime": f"{day}T09:00:00+09:00",
+                                                             "endTime": f"{day}T15:30:00+09:00"}}}
         raise AssertionError(path)
 
     async def trade(self, method, path, body=None):

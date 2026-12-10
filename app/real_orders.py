@@ -13,6 +13,7 @@ from decimal import Decimal, InvalidOperation
 
 from pydantic import BaseModel, Field
 
+from app import krx_calendar
 from app.live_watch import KST, read_setting, write_setting
 
 SETTINGS_KEY = "real_order_settings"
@@ -59,10 +60,9 @@ def limit_price(price, side):
 
 
 def order_window(now):
-    """KRX regular session, leaving out the closing auction (15:20-15:30 KST)."""
-    local = now.astimezone(KST)
-    minutes = local.hour * 60 + local.minute
-    return local.weekday() < 5 and 9 * 60 <= minutes < 15 * 60 + 20
+    """Clock-only pre-filter: weekday 09:00-15:20 KST. It does not know KRX holidays or special
+    hours, so it only decides when to *look* (proposals, loops); sending needs app.krx_calendar."""
+    return krx_calendar.clock_window(now)
 
 
 def kst_day(value):
@@ -162,7 +162,7 @@ def build_proposal(item, settings, now):
     }
 
 
-def check_approval(record, approval, settings, records, now):
+def check_approval(record, approval, settings, records, now, kr):
     if not server_enabled():
         raise OrderRefused("서버에서 실주문이 꺼져 있습니다.")
     if not settings["enabled"]:
@@ -175,8 +175,8 @@ def check_approval(record, approval, settings, records, now):
         raise OrderRefused("승인 시간이 지났습니다. 새 신호를 기다리세요.")
     if record["status"] == "unknown" and now >= datetime.fromisoformat(record["submitted_at"]) + timedelta(minutes=9):
         raise OrderRefused("재전송 가능 시간이 지났습니다. 토스 앱에서 주문 여부를 확인하세요.")
-    if not order_window(now):
-        raise OrderRefused("국내 정규장(09:00~15:20) 중에만 주문할 수 있습니다.")
+    if not kr.open:
+        raise OrderRefused(kr.reason)
     if approval.quantity > record["quantity"]:
         raise OrderRefused("제안 수량보다 많이 주문할 수 없습니다.")
     amount = approval.quantity * record["price"]
@@ -226,7 +226,8 @@ async def approve(broker, engine, proposal_id, approval, now, run):
     record = next((r for r in records if r["id"] == proposal_id), None)
     if record is None:
         raise OrderRefused("주문 제안을 찾을 수 없습니다.")
-    check_approval(record, approval, settings, records, now)
+    kr = await krx_calendar.kr_session(broker, now)
+    check_approval(record, approval, settings, records, now, kr)
 
     current = await quote_price(broker, record["symbol"], "KRW")
     if not current or abs(current - record["price"]) / record["price"] > MAX_PRICE_DRIFT:
@@ -242,8 +243,8 @@ async def approve(broker, engine, proposal_id, approval, now, run):
 
     def claim(stored):
         # Re-check under the write lock so two approvals cannot both submit.
-        _, latest = load(engine)
-        check_approval(stored, approval, settings, latest, now)
+        latest_settings, latest = load(engine)
+        check_approval(stored, approval, latest_settings, latest, now, kr)
         stored.update(status="submitting", approved_quantity=approval.quantity,
                       submitted_at=stored.get("submitted_at") or now.isoformat())
         return stored

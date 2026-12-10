@@ -10,6 +10,9 @@ all of these hold:
   ones the link wrote for the same strategy and sleeve (monthly and crash-rule changes keep it
   valid; a person editing targets, protected symbols or the link does not),
 - no order of this account has an unknown outcome and Toss lists no open order.
+Right before each order is sent all of this is checked again (`guard`): a mandate stopped,
+replaced or expired, another account, switches turned off, or changed targets/protected symbols/
+link strategy or sleeve hold back every order of the run not yet sent.
 Orders are limited to the mandate's allowlist (for a link-following mandate: the symbols the link
 targets, including dropped ones at 0%), per-run and daily amounts and minimum cash.
 Research, AI lab and paper engines must not import this module.
@@ -26,7 +29,7 @@ from decimal import Decimal
 
 from pydantic import BaseModel, Field, model_validator
 
-from app import real_orders, rebalance
+from app import krx_calendar, real_orders, rebalance
 from app.live_watch import KST, read_setting, write_setting
 
 MANDATE_KEY = "rebalance_mandate"
@@ -34,6 +37,10 @@ RUNS_KEY = "rebalance_auto_runs"
 RUN_LIMIT = 50
 ZERO = Decimal(0)
 log = logging.getLogger(__name__)
+
+
+def clock():  # replaced in tests
+    return datetime.now(KST)
 
 
 def server_enabled():
@@ -177,7 +184,7 @@ def mandate_problem(mandate, settings, key, now, link=None):
     if mandate.get("follow"):
         return link_problem(mandate, settings, link)
     if mandate["fingerprint"] != fingerprint(settings):
-        return "위임 후 목표 종목·비중·허용 범위가 바뀌었습니다. 새로 위임하세요."
+        return "위임 후 목표 종목·비중·허용 범위·보호 종목이 바뀌었습니다. 새로 위임하세요."
     return None
 
 
@@ -197,7 +204,7 @@ def sent_today(plans, now):
     return total
 
 
-def select(plan, mandate, settings, budget, now, us_open):
+def select(plan, mandate, settings, budget, now, us_open, kr=None):
     """Pick and size orders within allowlist, open markets, budget and minimum cash.
 
     Returns (picks [(order, quantity)], skipped [(order, reason)])."""
@@ -210,8 +217,8 @@ def select(plan, mandate, settings, budget, now, us_open):
         if order["symbol"] not in permitted:
             skipped.append((order, "허용 목록 밖 종목"))
             continue
-        if not rebalance.market_open(order["market"], now, us_open):
-            skipped.append((order, "장 운영 시간이 아님"))
+        if not rebalance.market_open(order["market"], now, us_open, kr):
+            skipped.append((order, rebalance.closed_reason(order["market"], kr)))
             continue
         price = Decimal(order["price"])
         to_krw = Decimal(1) if order["currency"] == "KRW" else rate
@@ -237,7 +244,7 @@ def select(plan, mandate, settings, budget, now, us_open):
 async def run_once(broker, engine, now, run, trigger="schedule"):
     """One automatic pass. Always records what it did and why; never raises for refusals."""
     entry = dict(id=uuid.uuid4().hex, at=now.isoformat(), trigger=trigger, outcome="skipped", reason=None,
-                 plan_id=None, sent=[], skipped=[], reconcile=[])
+                 plan_id=None, sent=[], not_sent=[], skipped=[], reconcile=[])
     try:
         await _run(broker, engine, now, run, entry)
     except (real_orders.OrderRefused, rebalance.PlanError) as exc:
@@ -288,7 +295,8 @@ async def _run(broker, engine, now, run, entry):
     entry["plan_id"] = plan["id"]
     us_open = rebalance.us_regular_open(await broker.read("/api/v1/market-calendar/US"), now) \
         if any(o["market"] == "US" for o in plan["orders"]) else False
-    picks, skipped = select(plan, mandate, settings, budget, now, us_open)
+    kr = await rebalance.kr_session_for(broker, plan["orders"], now)
+    picks, skipped = select(plan, mandate, settings, budget, now, us_open, kr)
     entry["skipped"] = [dict(symbol=o["symbol"], name=o["name"], side=o["side"], reason=r) for o, r in skipped]
     skipped_ids = {o["id"]: r for o, r in skipped}
 
@@ -302,19 +310,57 @@ async def _run(broker, engine, now, run, entry):
     if not picks:
         entry["outcome"] = "nothing"
         entry["reason"] = "목표 범위 안이거나 조건에 맞는 주문이 없습니다."
+        if kr and not kr.open and kr.reason.startswith(krx_calendar.UNREADABLE):
+            # Not a holiday but an unreadable calendar: tell the owner (Telegram reports halts).
+            entry.update(outcome="halted", reason=kr.reason)
         return
     approval = rebalance.Approval(confirm=True, orders=[{"id": o["id"], "quantity": q} for o, q in picks])
     _, plans = await run(rebalance.load, engine)
     stored = next(p for p in plans if p["id"] == plan["id"])
-    rebalance.check_approval(stored, approval, settings, order_settings, now, us_open, plans)
-    result = await rebalance.execute(broker, engine, plan["id"], approval, settings, order_settings, now, us_open, run)
-    entry["outcome"] = "sent"
+    rebalance.check_approval(stored, approval, settings, order_settings, now, us_open, plans, kr)
+
+    async def guard(order):
+        problem = await run(current_problem, engine, broker, mandate["id"], max(now, clock()))
+        return ("stopped", problem) if problem else None
+
+    result = await rebalance.execute(broker, engine, plan["id"], approval, settings, order_settings, now, us_open,
+                                     run, kr, guard)
+    picked = [o for o in result["orders"] if o["id"] in {p.id for p in approval.orders}]
     entry["sent"] = [dict(symbol=o["symbol"], name=o["name"], side=o["side"],
                           quantity=o.get("approved_quantity"), status=o["status"],
                           state=rebalance.fill_state(o))
-                     for o in result["orders"] if o["id"] in {p.id for p in approval.orders}]
+                     for o in picked if rebalance.sent_state(o) != "not_sent"]
+    entry["not_sent"] = [dict(symbol=o["symbol"], name=o["name"], side=o["side"],
+                              quantity=o.get("approved_quantity"), status=o["status"],
+                              state=rebalance.fill_state(o), reason=o.get("error"))
+                         for o in picked if rebalance.sent_state(o) == "not_sent"]
+    stopped = [o for o in entry["not_sent"] if o["status"] == "stopped"]
+    entry["outcome"] = "sent" if entry["sent"] or not stopped else "halted"
+    if stopped:
+        entry["reason"] = (f"자동 주문 조건이 바뀌어 남은 주문 {len(stopped)}건을 보내지 않았습니다: "
+                           f"{stopped[0]['reason']}")
     if any(o["status"] in rebalance.UNRESOLVED for o in result["orders"]):
         entry["reason"] = "응답을 받지 못한 주문이 있어 다음 자동 실행은 대사 후에 합니다."
+
+
+def current_problem(engine, broker, mandate_id, now):
+    """Re-read everything the run was allowed on. None when the next order may still go out."""
+    if not real_orders.server_enabled():
+        return "서버에서 실주문이 꺼졌습니다."
+    if not server_enabled():
+        return "서버에서 자동 승인 모드가 꺼졌습니다."
+    order_settings, _ = real_orders.load(engine)
+    if not order_settings["enabled"]:
+        return "계정의 실주문 승인 모드가 꺼졌습니다."
+    mandate, _ = load(engine)
+    if not mandate or mandate["id"] != mandate_id:
+        return "실행 중에 자동 주문을 새로 위임해 이번 실행의 위임이 바뀌었습니다."
+    try:
+        key = rebalance.account_key(broker)
+    except rebalance.PlanError as exc:
+        return str(exc)
+    settings, _ = rebalance.load(engine)
+    return mandate_problem(mandate, settings, key, now, load_link(engine))
 
 
 def status(mandate, runs, settings, key, now, link=None):
@@ -331,6 +377,10 @@ def report(entry, previous=None):
         lines = ["[InvestPilot] 자동 리밸런싱 주문을 보냈습니다."]
         lines += [f"- {o['name']} {'매도' if o['side'] == 'SELL' else '매수'} {o['quantity']}주 ({o['state']})"
                   for o in entry["sent"]]
+        if entry.get("not_sent"):
+            lines.append(f"보내지 않은 주문 {len(entry['not_sent'])}건:")
+            lines += [f"- {o['name']} {'매도' if o['side'] == 'SELL' else '매수'} {o['quantity']}주 ({o['state']})"
+                      for o in entry["not_sent"]]
         if entry.get("reason"):
             lines.append(entry["reason"])
         return "\n".join(lines)
