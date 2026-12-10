@@ -1,0 +1,290 @@
+"""Automatic rebalancing under a mandate the account owner approved in advance.
+
+Manual approval (app.rebalance) stays the default. An automatic run sends orders only when
+all of these hold:
+- server switches INVESTPILOT_REAL_ORDERS=true and INVESTPILOT_AUTO_REBALANCE=true,
+- the account's real-order switch is on,
+- an active, unexpired, not-stopped mandate exists for the connected Toss account and for
+  exactly the target weights it was approved with (a change in account, symbols or weights
+  needs a new approval),
+- no order of this account has an unknown outcome and Toss lists no open order.
+Orders are limited to the mandate's allowlist, per-run and daily amounts and minimum cash.
+Research, AI lab and paper engines must not import this module.
+"""
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import uuid
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+from pydantic import BaseModel, Field, model_validator
+
+from app import real_orders, rebalance
+from app.live_watch import KST, read_setting, write_setting
+
+MANDATE_KEY = "rebalance_mandate"
+RUNS_KEY = "rebalance_auto_runs"
+RUN_LIMIT = 50
+ZERO = Decimal(0)
+log = logging.getLogger(__name__)
+
+
+def server_enabled():
+    return os.getenv("INVESTPILOT_AUTO_REBALANCE", "false").lower() == "true"
+
+
+def interval_minutes():
+    try:
+        return min(max(int(os.getenv("INVESTPILOT_AUTO_REBALANCE_MINUTES", "15")), 5), 240)
+    except ValueError:
+        return 15
+
+
+class MandateInput(BaseModel):
+    allowlist: list[str] = Field(min_length=1, max_length=50)
+    per_run_krw: int = Field(default=500_000, ge=10_000, le=20_000_000)
+    daily_krw: int = Field(default=1_500_000, ge=10_000, le=50_000_000)
+    min_cash_krw: int = Field(default=200_000, ge=0, le=1_000_000_000)
+    min_cash_usd: float = Field(default=0, ge=0, le=10_000_000)
+    days: int = Field(default=7, ge=1, le=30)
+    confirm: bool
+
+    @model_validator(mode="after")
+    def daily_covers_run(self):
+        if self.daily_krw < self.per_run_krw:
+            raise ValueError("일일 한도는 1회 한도보다 작을 수 없습니다.")
+        self.allowlist = sorted({s.strip().upper() for s in self.allowlist})
+        return self
+
+
+def fingerprint(settings):
+    """Targets and band that a mandate was approved for."""
+    body = json.dumps({"targets": dict(sorted(settings.targets.items())), "band": settings.band_pct},
+                      sort_keys=True)
+    return hashlib.sha256(body.encode()).hexdigest()[:20]
+
+
+# ---------------------------------------------------------------- storage
+
+def load(engine):
+    with engine.db() as connection:
+        return read_setting(connection, MANDATE_KEY, None), read_setting(connection, RUNS_KEY, [])
+
+
+def create_mandate(engine, data, settings, key, now):
+    if not data.confirm:
+        raise real_orders.OrderRefused("자동 주문 위임 내용을 확인하고 승인하세요.")
+    if not settings.targets:
+        raise real_orders.OrderRefused("목표 비중을 먼저 저장하세요.")
+    outside = [s for s in data.allowlist if s not in settings.targets]
+    if outside:
+        raise real_orders.OrderRefused(f"허용 목록은 목표 종목 중에서 고르세요: {', '.join(outside)}")
+    mandate = dict(id=uuid.uuid4().hex, status="active", account_key=key, fingerprint=fingerprint(settings),
+                   targets=settings.targets, band_pct=settings.band_pct, allowlist=data.allowlist,
+                   per_run_krw=data.per_run_krw, daily_krw=data.daily_krw, min_cash_krw=data.min_cash_krw,
+                   min_cash_usd=data.min_cash_usd, created_at=now.isoformat(),
+                   expires_at=(now + timedelta(days=data.days)).isoformat())
+    with engine.db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        write_setting(connection, MANDATE_KEY, mandate)
+    return mandate
+
+
+def stop(engine, now):
+    with engine.db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        mandate = read_setting(connection, MANDATE_KEY, None)
+        if mandate and mandate["status"] == "active":
+            mandate.update(status="stopped", stopped_at=now.isoformat())
+            write_setting(connection, MANDATE_KEY, mandate)
+    return mandate
+
+
+def record(engine, entry):
+    with engine.db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        runs = read_setting(connection, RUNS_KEY, [])
+        write_setting(connection, RUNS_KEY, [entry, *runs][:RUN_LIMIT])
+    return entry
+
+
+def mandate_problem(mandate, settings, key, now):
+    """None when the mandate allows automatic orders right now, else the reason."""
+    if not mandate:
+        return "자동 주문 위임이 없습니다."
+    if mandate["status"] == "stopped":
+        return "자동 주문이 정지되었습니다. 다시 쓰려면 새로 위임하세요."
+    if now >= datetime.fromisoformat(mandate["expires_at"]):
+        return "자동 주문 위임이 만료되었습니다. 새로 위임하세요."
+    if key is not None and mandate["account_key"] != key:
+        return "위임한 토스 계좌와 지금 연결된 계좌가 다릅니다. 새로 위임하세요."
+    if mandate["fingerprint"] != fingerprint(settings):
+        return "위임 후 목표 종목·비중·허용 범위가 바뀌었습니다. 새로 위임하세요."
+    return None
+
+
+def sent_today(plans, now):
+    """KRW value of automatic orders sent (or possibly sent) today, KST."""
+    today = now.astimezone(KST).date()
+    total = ZERO
+    for plan in plans:
+        if plan.get("source") != "auto":
+            continue
+        rate = Decimal(plan["fx"]["rate"]) if plan.get("fx") else ZERO
+        for order in plan["orders"]:
+            if (order.get("submitted_at") and rebalance.sent_state(order) != "not_sent"
+                    and datetime.fromisoformat(order["submitted_at"]).astimezone(KST).date() == today):
+                value = Decimal(order["price"]) * Decimal(order.get("approved_quantity") or 0)
+                total += value if order["currency"] == "KRW" else value * rate
+    return total
+
+
+def select(plan, mandate, settings, budget, now, us_open):
+    """Pick and size orders within allowlist, open markets, budget and minimum cash.
+
+    Returns (picks [(order, quantity)], skipped [(order, reason)])."""
+    rate = Decimal(plan["fx"]["rate"]) if plan.get("fx") else None
+    cash = {cur: Decimal(plan["cash"][cur]) for cur in ("KRW", "USD")}
+    floor = {"KRW": Decimal(mandate["min_cash_krw"]), "USD": Decimal(str(mandate["min_cash_usd"]))}
+    picks, skipped = [], []
+    for order in plan["orders"]:  # already sells first, largest gap first
+        if order["symbol"] not in mandate["allowlist"]:
+            skipped.append((order, "허용 목록 밖 종목"))
+            continue
+        if not rebalance.market_open(order["market"], now, us_open):
+            skipped.append((order, "장 운영 시간이 아님"))
+            continue
+        price = Decimal(order["price"])
+        to_krw = Decimal(1) if order["currency"] == "KRW" else rate
+        unit_cost = price * (1 + Decimal(order["commission"]) / Decimal(order["amount"])) if Decimal(order["amount"]) else price
+        quantity = min(order["quantity"], int(budget // (price * to_krw)))
+        if order["side"] == "BUY":
+            spare = cash[order["currency"]] - floor[order["currency"]]
+            quantity = min(quantity, int(max(spare, ZERO) // unit_cost))
+        if quantity < 1:
+            skipped.append((order, "한도 또는 최소 현금 때문에 1주도 살 수 없음" if order["side"] == "BUY"
+                            else "한도 때문에 1주도 팔 수 없음"))
+            continue
+        budget -= price * quantity * to_krw
+        if order["side"] == "SELL":
+            net = 1 - (Decimal(order["cost"]) / Decimal(order["amount"]) if Decimal(order["amount"]) else 0)
+            cash[order["currency"]] += price * quantity * net
+        else:
+            cash[order["currency"]] -= unit_cost * quantity
+        picks.append((order, quantity))
+    return picks, skipped
+
+
+async def run_once(broker, engine, now, run, trigger="schedule"):
+    """One automatic pass. Always records what it did and why; never raises for refusals."""
+    entry = dict(id=uuid.uuid4().hex, at=now.isoformat(), trigger=trigger, outcome="skipped", reason=None,
+                 plan_id=None, sent=[], skipped=[], reconcile=[])
+    try:
+        await _run(broker, engine, now, run, entry)
+    except (real_orders.OrderRefused, rebalance.PlanError) as exc:
+        entry.update(outcome="skipped", reason=str(exc))
+    except Exception as exc:  # network or unexpected: stop this pass, keep the reason
+        log.warning("auto rebalance failed: %s", type(exc).__name__)
+        entry.update(outcome="error", reason="토스에서 계좌·주문 정보를 확인하지 못했습니다.")
+    return await run(record, engine, entry)
+
+
+async def _run(broker, engine, now, run, entry):
+    if not real_orders.server_enabled():
+        raise real_orders.OrderRefused("서버에서 실주문이 꺼져 있습니다.")
+    if not server_enabled():
+        raise real_orders.OrderRefused("서버에서 자동 승인 모드가 꺼져 있습니다(INVESTPILOT_AUTO_REBALANCE).")
+    order_settings, _ = await run(real_orders.load, engine)
+    if not order_settings["enabled"]:
+        raise real_orders.OrderRefused("계정의 실주문 승인 모드가 꺼져 있습니다.")
+    key = rebalance.account_key(broker)
+    settings, plans = await run(rebalance.load, engine)
+    mandate, _ = await run(load, engine)
+    problem = mandate_problem(mandate, settings, key, now)
+    if problem:
+        raise real_orders.OrderRefused(problem)
+
+    # Stop while anything is unsettled: unknown outcomes first try reconciliation.
+    if rebalance.unresolved_orders(plans, key):
+        entry["reconcile"] = await rebalance.reconcile(broker, engine, now, run)
+        _, plans = await run(rebalance.load, engine)
+        if rebalance.unresolved_orders(plans, key):
+            entry["outcome"] = "halted"
+            entry["reason"] = "결과를 모르는 주문이 있어 멈췄습니다. 주문 내역 확인(대사)이 필요합니다."
+            return
+    open_orders = (await broker.read("/api/v1/orders", account=True, params={"status": "OPEN"}))["orders"]
+    if open_orders:
+        entry["outcome"] = "halted"
+        entry["reason"] = f"토스에 미체결 주문이 {len(open_orders)}건 있어 멈췄습니다. 체결이나 취소 뒤 다시 실행합니다."
+        return
+
+    budget = min(Decimal(mandate["per_run_krw"]), Decimal(settings.max_plan_krw),
+                 Decimal(mandate["daily_krw"]) - sent_today(plans, now))
+    if budget <= 0:
+        entry["outcome"] = "skipped"
+        entry["reason"] = "오늘 자동 주문 일일 한도를 다 썼습니다."
+        return
+    plan = await rebalance.create_plan(broker, engine, now, run, source="auto")
+    entry["plan_id"] = plan["id"]
+    us_open = rebalance.us_regular_open(await broker.read("/api/v1/market-calendar/US"), now) \
+        if any(o["market"] == "US" for o in plan["orders"]) else False
+    picks, skipped = select(plan, mandate, settings, budget, now, us_open)
+    entry["skipped"] = [dict(symbol=o["symbol"], name=o["name"], side=o["side"], reason=r) for o, r in skipped]
+    skipped_ids = {o["id"]: r for o, r in skipped}
+
+    def mark(stored):
+        for order in stored["orders"]:
+            if order["id"] in skipped_ids:
+                order.update(status="skipped", error=skipped_ids[order["id"]])
+        stored["mandate_id"] = mandate["id"]
+        return stored
+    await run(rebalance.update_plan, engine, plan["id"], mark)
+    if not picks:
+        entry["outcome"] = "nothing"
+        entry["reason"] = "목표 범위 안이거나 조건에 맞는 주문이 없습니다."
+        return
+    approval = rebalance.Approval(confirm=True, orders=[{"id": o["id"], "quantity": q} for o, q in picks])
+    _, plans = await run(rebalance.load, engine)
+    stored = next(p for p in plans if p["id"] == plan["id"])
+    rebalance.check_approval(stored, approval, settings, order_settings, now, us_open, plans)
+    result = await rebalance.execute(broker, engine, plan["id"], approval, settings, order_settings, now, us_open, run)
+    entry["outcome"] = "sent"
+    entry["sent"] = [dict(symbol=o["symbol"], name=o["name"], side=o["side"],
+                          quantity=o.get("approved_quantity"), status=o["status"],
+                          state=rebalance.fill_state(o))
+                     for o in result["orders"] if o["id"] in {p.id for p in approval.orders}]
+    if any(o["status"] in rebalance.UNRESOLVED for o in result["orders"]):
+        entry["reason"] = "응답을 받지 못한 주문이 있어 다음 자동 실행은 대사 후에 합니다."
+
+
+def status(mandate, runs, settings, key, now):
+    problem = mandate_problem(mandate, settings, key, now) if mandate else None
+    return dict(server_enabled=server_enabled(), interval_minutes=interval_minutes(),
+                mandate=mandate, active=bool(mandate) and problem is None, problem=problem, runs=runs[:10])
+
+
+class AutoRebalancer:
+    """Background loop for the owner account. Started only when INVESTPILOT_AUTO_REBALANCE=true."""
+
+    def __init__(self, accounts, engine_for, set_user):
+        self.accounts, self.engine_for, self.set_user = accounts, engine_for, set_user
+
+    async def loop(self):
+        while True:
+            await asyncio.sleep(interval_minutes() * 60)
+            if not server_enabled():
+                continue
+            try:
+                account = self.accounts.get("owner")
+                engine = await asyncio.to_thread(self.engine_for, "owner")
+                with self.set_user("owner"):
+                    async with account["lock"]:
+                        await run_once(account["broker"], engine, datetime.now(KST), asyncio.to_thread)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("auto rebalance loop error: %s", type(exc).__name__)
