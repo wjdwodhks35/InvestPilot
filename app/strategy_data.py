@@ -5,6 +5,7 @@ Bars dated today are dropped so signals use the previous close, as in the backte
 """
 
 import asyncio
+import html
 import re
 
 import httpx
@@ -39,7 +40,8 @@ def parse_candles(text, before):
         if day < before:
             bars[day] = [float(o), float(h), float(l), float(c), int(v)]
     name = NAME.search(text)
-    return (name.group(1) if name else None), bars
+    # The name is an XML attribute value: "S&amp;P500" must become "S&P500".
+    return (html.unescape(name.group(1)) if name else None), bars
 
 
 def parse_annual(body):

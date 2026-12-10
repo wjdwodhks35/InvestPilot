@@ -270,3 +270,17 @@ def test_auto_report_messages():
     halted = dict(outcome="halted", reason="미체결 주문", sent=[])
     assert "멈췄습니다" in auto.report(halted) and auto.report(halted, halted) is None
     assert auto.report(dict(outcome="nothing", reason="범위 안", sent=[])) is None
+
+
+def test_names_are_unescaped_in_telegram_message():
+    from app import strategy_link as sl
+    state = {"strategy": next(iter(sl.strategies.STRATEGIES)), "sleeve_pct": 20,
+             "signal": {"names": {"360750": "TIGER 미국S&amp;P500"}}}
+    text = sl.message(state, "test", {"360750": 10.0}, {}, None)
+    assert "TIGER 미국S&P500: 10%" in text and "&amp;" not in text
+
+
+def test_chart_name_is_unescaped():
+    from app import strategy_data
+    name, _ = strategy_data.parse_candles('<chartdata symbol="360750" name="TIGER 미국S&amp;P500">', "2099-01-01")
+    assert name == "TIGER 미국S&P500"

@@ -12,6 +12,7 @@ follows the link (app.rebalance_auto).
 """
 
 import asyncio
+import html
 import logging
 from datetime import datetime
 
@@ -131,9 +132,9 @@ def message(state, reason, targets, previous, base_url):
     for symbol, pct in sorted(targets.items(), key=lambda item: -item[1]):
         before = previous.get(symbol)
         change = f" (이전 {before:g}%)" if before is not None and before != pct else "" if before is not None else " (새로 편입)"
-        lines.append(f"- {names.get(symbol, symbol)}: {pct:g}%{change}")
+        lines.append(f"- {html.unescape(names.get(symbol, symbol))}: {pct:g}%{change}")
     for symbol in sorted(set(previous) - set(targets)):
-        lines.append(f"- {names.get(symbol, symbol)}: 목표에서 빠짐 (이전 {previous[symbol]:g}%)")
+        lines.append(f"- {html.unescape(names.get(symbol, symbol))}: 목표에서 빠짐 (이전 {previous[symbol]:g}%)")
     lines.append("전략 따라가기 자동 주문 위임이 있으면 다음 자동 실행 때 새 목표대로 주문합니다. "
                  "없으면 리밸런싱 화면에서 계획을 만들고 직접 승인해야 주문이 나갑니다.")
     if base_url:

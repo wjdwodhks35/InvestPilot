@@ -11,6 +11,7 @@ from app.real_orders are both on. Research, AI lab and paper engines must not im
 
 import asyncio
 import hashlib
+import html
 import logging
 import re
 import uuid
@@ -332,6 +333,24 @@ def closed_reason(market, kr=None):
     return "미국 정규장 중에만 주문할 수 있습니다."
 
 
+async def read_open_orders(broker):
+    """Toss orders still waiting. Orders that report a finished status are dropped in case the
+    status filter is not applied; an order without a status counts as open (fail safe)."""
+    orders = (await broker.read("/api/v1/orders", account=True, params={"status": "OPEN"}))["orders"]
+    return [o for o in orders if o.get("status") in (None, *real_orders.OPEN_STATUSES)]
+
+
+def describe_open_orders(orders, names=None, limit=5):
+    """'TIGER 미국S&P500 매수 3주 (PENDING), …' for halt messages."""
+    names = names or {}
+    side = {"BUY": "매수", "SELL": "매도"}
+    parts = [f"{html.unescape(names.get(o.get('symbol')) or o.get('name') or o.get('stockName') or o.get('symbol') or '?')} "
+             f"{side.get(o.get('side'), o.get('side') or '')} {o.get('quantity') or '?'}주"
+             f"{' (' + o['status'] + ')' if o.get('status') else ''}" for o in orders[:limit]]
+    more = f" 외 {len(orders) - limit}건" if len(orders) > limit else ""
+    return ", ".join(parts) + more
+
+
 async def kr_session_for(broker, orders, now):
     """Read the KRX session only when a domestic order is involved."""
     if any(o["market"] == "KR" for o in orders):
@@ -521,7 +540,7 @@ async def read_account(broker, symbols):
     for currency in ("KRW", "USD"):
         cash[currency] = (await broker.read("/api/v1/buying-power", account=True,
                                             params={"currency": currency}))["cashBuyingPower"]
-    open_orders = (await broker.read("/api/v1/orders", account=True, params={"status": "OPEN"}))["orders"]
+    open_orders = await read_open_orders(broker)
     commissions = await broker.read("/api/v1/commissions", account=True)
     fx = await broker.read("/api/v1/exchange-rate", params={"baseCurrency": "USD", "quoteCurrency": "KRW"})
     # Fresh quotes (with their timestamps) for every symbol, held or targeted.
