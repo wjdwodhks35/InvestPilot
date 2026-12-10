@@ -255,19 +255,23 @@ def test_overview_is_green_only_when_everything_allows_orders(engine, monkeypatc
     mandate(engine, broker)
     on = view()
     assert on["on"] is True and on["reason"] is None and on["expires_at"] and on["last_run"] is None
-    assert all(c["ok"] for c in on["checks"])
+    # The strategy link is recommended, not required: a fixed-target mandate is green without it.
+    assert [c["id"] for c in on["checks"] if not c["ok"]] == ["link"]
+    assert not next(c for c in on["checks"] if c["id"] == "link")["required"]
     assert "만료" in view(now=NOW + timedelta(days=8))["reason"]
     assert view(owner=False)["reason"] == "자동 매매는 소유자 계정에서만 돌아갑니다."
     assert "연결되지 않았습니다" in view(k=None)["reason"]
     run(broker, engine)
     assert view()["last_run"]["outcome"] == "sent"
-    ro.save_settings(engine, ro.RealOrderSettings(enabled=False))
-    assert "실주문 승인 모드" in view()["reason"]
     monkeypatch.setenv("INVESTPILOT_AUTO_REBALANCE", "false")
     assert "INVESTPILOT_AUTO_REBALANCE" in view()["reason"]
     monkeypatch.setenv("INVESTPILOT_REAL_ORDERS", "false")
     off = view()
     assert "INVESTPILOT_REAL_ORDERS" in off["reason"] and off["expires_at"] is None
+    ro.save_settings(engine, ro.RealOrderSettings(enabled=False, per_order_krw=200_000))
+    off = view()
+    assert "실주문 승인 모드" in off["reason"]
+    assert [c["id"] for c in off["checks"] if not c["ok"]] == ["account", "link", "server_orders", "server_auto"]
     auto.stop(engine, NOW)
     monkeypatch.setenv("INVESTPILOT_REAL_ORDERS", "true")
     monkeypatch.setenv("INVESTPILOT_AUTO_REBALANCE", "true")
