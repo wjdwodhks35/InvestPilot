@@ -11,6 +11,49 @@ from playwright.sync_api import sync_playwright
 from app.auth import AuthStore
 
 
+def check_telegram(page,artifacts,label):
+    """Token -> one bot message -> chat found, with the Telegram API mocked at our routes."""
+    base={'source':'unconfigured','enabled':False,'storage_ready':True,'storage_error':None,'token_saved':False,
+          'chat_saved':False,'waiting_for_message':False,'bot_username':'','bot_link':'','chat_label':''}
+    waiting={**base,'token_saved':True,'waiting_for_message':True,'bot_username':'synthetic_bot','bot_link':'https://t.me/synthetic_bot'}
+    connected={**waiting,'source':'saved','enabled':True,'chat_saved':True,'waiting_for_message':False,'chat_label':'테스트 사용자'}
+    state={'status':base,'detects':0,'sent':[]}
+    def handle(route):
+        request=route.request;state['sent'].append(request.post_data or '')
+        if request.method=='PUT': state['status']=waiting
+        elif request.method=='DELETE': state['status']=base
+        route.fulfill(json=state['status'])
+    def detect(route):
+        state['detects']+=1
+        if state['detects']>=2: state['status']=connected
+        route.fulfill(json={'found':state['status'] is connected,**state['status']})
+    page.route('**/api/settings/telegram',handle)
+    page.route('**/api/settings/telegram/detect',detect)
+    page.route('**/api/settings/telegram/test',lambda route:route.fulfill(json={'ok':True,'message':'테스트 메시지를 보냈습니다.'}))
+    page.reload()
+    page.wait_for_function("document.getElementById('tg-status').textContent.includes('연결 안 됨')")
+    assert page.locator('#telegram').is_visible() and page.locator('#tg-test').is_disabled()
+    page.locator('#tg-token').fill('123456789:synthetic-token-synthetic-token-xx')
+    page.get_by_role('button',name='토큰 저장',exact=True).click()
+    page.wait_for_function("document.getElementById('tg-message').textContent.includes('메시지를 한 번 보내세요')")
+    assert page.locator('#tg-token').input_value()==''
+    assert page.locator('#tg-bot-link').get_attribute('href')=='https://t.me/synthetic_bot'
+    assert page.locator('#tg-wait').is_visible()
+    page.screenshot(path=str(artifacts/f'settings-telegram-waiting-{label}.png'),full_page=True)
+    page.wait_for_function("document.getElementById('tg-message').textContent.includes('채팅을 연결했습니다')",timeout=15000)
+    assert page.locator('#tg-status').inner_text().startswith('알림 연결됨 · 테스트 사용자')
+    assert not page.locator('#tg-wait').is_visible() and page.locator('#tg-test').is_enabled()
+    page.get_by_role('button',name='테스트 메시지',exact=True).click()
+    page.wait_for_function("document.getElementById('tg-message').textContent.includes('테스트 메시지를 보냈습니다')")
+    assert 'synthetic-token' not in page.locator('body').inner_text()
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    page.screenshot(path=str(artifacts/f'settings-telegram-{label}.png'),full_page=True)
+    page.once('dialog',lambda dialog:dialog.accept())
+    page.get_by_role('button',name='텔레그램 연결 해제',exact=True).click()
+    page.wait_for_function("document.getElementById('tg-message').textContent.includes('해제했습니다')")
+    page.unroute('**/api/settings/telegram');page.unroute('**/api/settings/telegram/detect');page.unroute('**/api/settings/telegram/test')
+
+
 def main():
     root=Path(__file__).resolve().parents[1]
     artifacts=root/'data/ui-verification';artifacts.mkdir(parents=True,exist_ok=True)
@@ -86,6 +129,9 @@ def main():
                         page.unroute('**/api/settings/toss')
                         page.reload()
                         page.wait_for_function("document.getElementById('status').textContent.includes('인증정보 미설정')")
+                    for width,height,label in [(1440,1000,'desktop'),(390,844,'mobile')]:
+                        page.set_viewport_size({'width':width,'height':height})
+                        check_telegram(page,artifacts,label)
                     page.locator('#new-username').fill('second-ui')
                     page.locator('#new-password').fill('synthetic-second-password-123')
                     page.get_by_role('button',name='계정 추가',exact=True).click()

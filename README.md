@@ -100,6 +100,9 @@ Copy-Item .env.example .env
 - `TOSS_ACCOUNT_SEQ`: `/api/broker/accounts`에서 확인한 `account_seq`를 설정합니다. 계좌번호 원문은 해당 API에서 반환하지 않습니다.
 - `TOSS_STREAM_ENABLED=true`: 서버 시작 시 관심종목의 국내 체결 시세를 구독합니다. 기본 false.
 - `INVESTPILOT_REAL_ORDERS=true`: 실주문 승인 모드를 서버에서 허용합니다. 기본 false. 켜도 각 계정이 실시간 판단 화면에서 직접 켜야 동작합니다.
+- 텔레그램 알림: 설정 화면의 **텔레그램 알림** 칸에 BotFather 봇 토큰을 붙여넣고 봇에게 메시지를 한 번 보내면 채팅이 자동 연결됩니다(관리자 계정, `INVESTPILOT_SETTINGS_KEY`로 암호화 저장). 화면 설정이 없으면 아래 환경변수를 사용합니다.
+- `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`: 설정하면 장중(평일 09:00~15:30) 1분마다 관리자 계정의 토스 보유종목을 확인해 텔레그램으로 알립니다. 매도 검토 기준가(없으면 하락 시 매도 검토선)에 `ALERT_NEAR_PERCENT`(기본 2)% 이내로 다가오거나 도달할 때, 익절 참고가에 같은 거리 이내로 다가올 때 보냅니다. 같은 알림은 하루 한 번입니다. 알림은 주문을 만들지 않습니다.
+- `INVESTPILOT_KEEP_AWAKE`: Render(`RENDER_EXTERNAL_URL`이 있을 때)에서 10분마다 자기 `/health`를 호출해 무료 서버가 잠들지 않게 합니다. 기본 켜짐, `false`로 끕니다. 이미 잠든 서버는 깨우지 못하며, 무료 사용 시간(월 750시간)을 거의 다 씁니다.
 
 ### 실주문 승인 모드
 
@@ -122,8 +125,6 @@ Copy-Item .env.example .env
 5. **체결 반영**: 주문별 상태를 체결/부분체결/미체결/실패로 표시하고, 실제 체결 수량·금액·수수료·세금으로 잔고와 비중을 다시 계산한 뒤 토스 보유 수량과 맞는지 확인합니다. 미체결 주문은 취소할 수 있습니다.
 
 화면 확인: `python -m scripts.check_rebalance_ui` (가짜 브로커 사용, 실제 토스 API 호출 없음).
-- `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`: 설정하면 장중(평일 09:00~15:30) 1분마다 관리자 계정의 토스 보유종목을 확인해 텔레그램으로 알립니다. 매도 검토 기준가(없으면 하락 시 매도 검토선)에 `ALERT_NEAR_PERCENT`(기본 2)% 이내로 다가오거나 도달할 때, 익절 참고가에 같은 거리 이내로 다가올 때 보냅니다. 같은 알림은 하루 한 번입니다. 알림은 주문을 만들지 않습니다.
-- `INVESTPILOT_KEEP_AWAKE`: Render(`RENDER_EXTERNAL_URL`이 있을 때)에서 10분마다 자기 `/health`를 호출해 무료 서버가 잠들지 않게 합니다. 기본 켜짐, `false`로 끕니다. 이미 잠든 서버는 깨우지 못하며, 무료 사용 시간(월 750시간)을 거의 다 씁니다.
 
 토스 REST/WebSocket 모두 토스 WTS의 **Open API → 허용 IP 관리**에 로컬 PC가 사용하는 공인 IP 등록이 필요합니다.
 토큰은 메모리에만 보관하고 만료 전에 재발급합니다. 같은 Client ID로 다른 프로그램에서 토큰을 재발급하면 기존 토큰이 무효화될 수 있습니다.

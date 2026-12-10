@@ -1,8 +1,9 @@
 """Telegram price alerts for the owner's holdings, and an optional keep-awake ping.
 
 Alerts are notifications only: they never create, approve or send orders.
-Configuration comes from the environment so no token or chat id is stored in Git:
-TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, ALERT_NEAR_PERCENT (default 2).
+The bot token and chat id come from the settings screen (encrypted in the settings
+store, see app/telegram_settings.py) or, as a fallback, from the environment:
+TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID. ALERT_NEAR_PERCENT (default 2) stays an env var.
 The keep-awake ping requests this server's public /health URL (RENDER_EXTERNAL_URL)
 so the free Render instance is not idled; set INVESTPILOT_KEEP_AWAKE=false to stop it.
 """
@@ -25,6 +26,13 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 SENT_KEY = "telegram_alerts_sent"
 CHECK_SECONDS = 60
 KEEP_AWAKE_SECONDS = 600
+IDLE_SECONDS = 5
+
+
+async def send_message(client, token, chat_id, text):
+    r = await client.post(f"https://api.telegram.org/bot{token}/sendMessage",
+                          json={"chat_id": chat_id, "text": text, "disable_web_page_preview": True})
+    r.raise_for_status()
 
 
 def won(value):
@@ -107,15 +115,24 @@ def saved_rules(engine, symbols):
 
 
 class AlertMonitor:
-    def __init__(self, accounts):
+    def __init__(self, accounts, saved=None):
         self.accounts = accounts
-        self.token = os.getenv("TELEGRAM_BOT_TOKEN", "")
-        self.chat_id = os.getenv("TELEGRAM_CHAT_ID", "")
+        self.configure(saved)
         self.near_percent = float(os.getenv("ALERT_NEAR_PERCENT", "2"))
         base = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
         self.base_url = base
         self.keep_awake = bool(base) and os.getenv("INVESTPILOT_KEEP_AWAKE", "true").lower() != "false"
         self.last_ping = float("-inf")
+
+    def configure(self, saved):
+        """Use a complete saved bot+chat pair; otherwise fall back to the environment."""
+        saved = saved or {}
+        if saved.get("bot_token") and saved.get("chat_id"):
+            self.token, self.chat_id, self.source = saved["bot_token"], str(saved["chat_id"]), "saved"
+        else:
+            self.token = os.getenv("TELEGRAM_BOT_TOKEN", "")
+            self.chat_id = os.getenv("TELEGRAM_CHAT_ID", "")
+            self.source = "environment" if self.token and self.chat_id else "unconfigured"
 
     @property
     def alerts_enabled(self):
@@ -126,10 +143,7 @@ class AlertMonitor:
 
     async def send(self, client, text):
         link = f"\n{self.base_url}/live-watch" if self.base_url else ""
-        r = await client.post(f"https://api.telegram.org/bot{self.token}/sendMessage",
-                              json={"chat_id": self.chat_id, "text": f"[InvestPilot] {text}{link}",
-                                    "disable_web_page_preview": True})
-        r.raise_for_status()
+        await send_message(client, self.token, self.chat_id, f"[InvestPilot] {text}{link}")
 
     async def ping(self, client):
         if self.keep_awake and time.monotonic() - self.last_ping >= KEEP_AWAKE_SECONDS:
@@ -178,8 +192,9 @@ class AlertMonitor:
         return len(new) - len(failed)
 
     async def loop(self):
-        if not (self.alerts_enabled or self.keep_awake):
-            return
+        # Idle until the settings screen connects a bot, instead of exiting for good.
+        while not (self.alerts_enabled or self.keep_awake):
+            await asyncio.sleep(IDLE_SECONDS)
         async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
             while True:
                 await self.ping(client)
