@@ -24,8 +24,10 @@ from app.market_calendar import market_events
 from app.live_watch import WatchRule, save_rule
 from app.alerts import AlertMonitor
 from app.telegram_settings import SECRET_NAME as TELEGRAM_SECRET, create_telegram_router
+from app.telegram_bot import TelegramBot
 from app.dashboard_signals import MOVE_PERCENT, dashboard_signals
-from app.watch_market import WATCH_REFRESH_SECONDS, holding_assessment, refresh_watch, timestamp
+from app.watch_market import (WATCH_REFRESH_SECONDS, holding_assessment, refresh_watch, refresh_watch_if_due, timestamp,
+                               watch_holdings_current)
 from app import real_orders, rebalance
 import httpx
 
@@ -40,7 +42,8 @@ async def lifespan(app):
 
 @asynccontextmanager
 async def web_lifespan(app):
-    tasks=[asyncio.create_task(ai_experiment.loop(ai_snapshot)),asyncio.create_task(alert_monitor.loop())]
+    tasks=[asyncio.create_task(ai_experiment.loop(ai_snapshot)),asyncio.create_task(alert_monitor.loop()),
+           asyncio.create_task(telegram_bot.loop())]
     if collector.enabled: tasks.append(asyncio.create_task(collector.loop()))
     elif news_service.feeds: tasks.append(asyncio.create_task(news_service.loop()))
     try:
@@ -83,7 +86,9 @@ async def restart_broker(config):
     await broker_accounts.restart('owner',config)
 
 app.include_router(create_settings_router(settings_store,broker,broker_settings_lock,restart_broker,broker_accounts))
-app.include_router(create_telegram_router(settings_store,alert_monitor))
+# Read-only commands on the alert bot; its engine is the owner's (update claims live there).
+telegram_bot=TelegramBot(alert_monitor,broker_accounts,lambda: broker_accounts.get('owner')['broker'].engine)
+app.include_router(create_telegram_router(settings_store,alert_monitor,telegram_bot))
 ai_wallet=Wallet(os.environ.get('INVESTPILOT_AI_DB','data/ai-paper.db'))
 ai_experiment=OllamaExperiment(ai_wallet)
 from app.account_runtime import AccountRuntime, Scoped, current_user
@@ -258,11 +263,6 @@ async def live_watch_status(request: Request):
             "real_orders": orders}
 
 
-def watch_holdings_current(data, now):
-    at = timestamp(data["holdings_at"])
-    return "holdings" not in data["errors"] and at is not None and -60 <= (now - at).total_seconds() <= 600
-
-
 @app.get("/api/live-watch/holdings/{symbol}/context")
 async def live_watch_holding_context(symbol: str, request: Request):
     broker = broker_accounts.get(request_user(request))["broker"]
@@ -274,16 +274,6 @@ async def live_watch_holding_context(symbol: str, request: Request):
     if holding is None:
         raise HTTPException(404, "현재 보유 종목을 선택하세요.")
     return await holding_context.describe(broker, holding, now)
-
-
-async def refresh_watch_if_due(account):
-    broker = account["broker"]
-    async with account["lock"]:
-        now = datetime.now(timezone.utc)
-        previous = timestamp(broker.watch_data["at"])
-        if not previous or (now - previous).total_seconds() >= WATCH_REFRESH_SECONDS:
-            await refresh_watch(broker, now)
-            account["holdings_retrieved_at"] = broker.watch_holdings_at
 
 
 @app.api_route("/api/dashboard/holding-signals", methods=["GET", "POST"])

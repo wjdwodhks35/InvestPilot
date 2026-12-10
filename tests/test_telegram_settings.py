@@ -8,7 +8,9 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from app import alerts
+from app.engine import Engine
 from app.settings import SettingsStore
+from app.telegram_bot import TelegramBot
 from app.telegram_settings import create_telegram_router, latest_private_chat
 
 TOKEN = "123456789:" + "A" * 35
@@ -46,8 +48,10 @@ def make_app(tmp_path, monkeypatch, key=None, user="owner"):
         request.state.user_id = user
         return await call_next(request)
 
-    app.include_router(create_telegram_router(
-        store, monitor, lambda: httpx.AsyncClient(transport=httpx.MockTransport(fake))))
+    factory = lambda: httpx.AsyncClient(transport=httpx.MockTransport(fake))
+    engine = Engine(tmp_path / "paper.db")
+    bot = TelegramBot(monitor, None, lambda: engine, client_factory=factory)
+    app.include_router(create_telegram_router(store, monitor, bot, factory))
     return TestClient(app), store, monitor, fake, tmp_path / "settings.db"
 
 
