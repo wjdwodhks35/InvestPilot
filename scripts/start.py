@@ -74,7 +74,7 @@ def show_platform(origin,no_browser=False):
     print('\nInvestPilot 플랫폼 준비 완료',flush=True)
     print('플랫폼: '+origin+'/',flush=True)
     print('로그인: '+origin+'/login',flush=True)
-    print('예측 비교: '+origin+'/lab/comparison',flush=True)
+    print('자산 배분: '+origin+'/allocation',flush=True)
     print('종료하려면 이 터미널에서 Ctrl+C를 누르세요.\n',flush=True)
     if not no_browser:
         try: opened=webbrowser.open(origin+'/login',new=2)

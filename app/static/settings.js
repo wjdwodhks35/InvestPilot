@@ -65,21 +65,3 @@ el('tg-detect').onclick=()=>tgAction(async()=>{if(!tgPoll)tgStartPolling();await
 el('tg-test').onclick=()=>tgAction(async()=>{el('tg-message').textContent=(await tgApi('POST','/test')).message;});
 el('tg-disconnect').onclick=()=>{if(!confirm('화면에서 저장한 텔레그램 연결을 해제할까요?'))return;tgAction(async()=>{tgStopPolling();tgShow(await tgApi('DELETE'));el('tg-message').textContent='텔레그램 연결을 해제했습니다.';});};
 tgApi().then(tgShow).catch(e=>{if(e.status!==403){el('telegram').hidden=false;el('tg-message').textContent=e.message;}});
-
-let mdBusy=false;
-async function mdApi(method='GET',path='',data){const response=await fetch('/api/settings/market-data'+path,{method,headers:{'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined,cache:'no-store'});if(response.status===401){location.href='/login';throw Error('로그인이 필요합니다.')}const result=await response.json();if(!response.ok){const error=Error(typeof result.detail==='string'?result.detail:'수급 데이터 설정을 처리하지 못했습니다.');error.status=response.status;throw error;}return result;}
-const mdSourceText={settings:'화면에 저장됨',environment:'서버 환경변수 사용',none:'미설정'};
-function mdShow(s){
- el('market-data').hidden=false;
- const scan=s.scan_error?` · 최근 조회 실패: ${s.scan_error}`:s.scan_running?' · 데이터를 받는 중':s.scan_at?` · ${new Date(s.scan_at).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})} 조회, 후보 풀 ${s.candidates}개`:'';
- el('md-status').textContent=(s.configured?'수급 기반 후보 켜짐':'키 3개를 모두 넣으면 수급 기반 후보가 켜집니다. 그 전에는 거래대금 상위 15개로 후보를 찾습니다.')+scan+(s.storage_error?' · '+s.storage_error:!s.storage_ready?' · 설정 암호화 키(INVESTPILOT_SETTINGS_KEY)가 필요합니다.':'');
- for(const [field,id] of [['krx_api_key','md-krx'],['kis_app_key','md-kis-key'],['kis_app_secret','md-kis-secret']])el(id).placeholder=mdSourceText[s.keys[field]]+(s.keys[field]==='none'?'':' · 바꿀 때만 입력');
- el('md-save').disabled=mdBusy||!s.storage_ready;
- el('md-test').disabled=mdBusy||Object.values(s.keys).every(v=>v==='none');
- el('md-disconnect').disabled=mdBusy||!Object.values(s.keys).includes('settings');
-}
-async function mdAction(fn){if(mdBusy)return;mdBusy=true;el('md-form').querySelectorAll('button').forEach(b=>b.disabled=true);try{await fn();}catch(e){el('md-message').textContent=e.message;}finally{mdBusy=false;try{mdShow(await mdApi());}catch(e){el('md-message').textContent=e.message;}}}
-el('md-form').onsubmit=e=>{e.preventDefault();const data={krx_api_key:el('md-krx').value.trim(),kis_app_key:el('md-kis-key').value.trim(),kis_app_secret:el('md-kis-secret').value.trim()};if(!Object.values(data).some(Boolean)){el('md-message').textContent='저장할 키를 입력하세요.';return;}mdAction(async()=>{try{mdShow(await mdApi('PUT','',data));el('md-message').textContent='키를 저장했습니다. 연결 테스트로 확인하세요.';}finally{['md-krx','md-kis-key','md-kis-secret'].forEach(id=>el(id).value='');}});};
-el('md-test').onclick=()=>mdAction(async()=>{const s=await mdApi('POST','/test');mdShow(s);el('md-message').textContent=Object.values(s.results).map(r=>(r.ok?'성공: ':'실패: ')+r.message).join(' · ');});
-el('md-disconnect').onclick=()=>{if(!confirm('화면에서 저장한 수급 데이터 키를 삭제할까요?'))return;mdAction(async()=>{mdShow(await mdApi('DELETE'));el('md-message').textContent='저장한 키를 삭제했습니다.';});};
-mdApi().then(mdShow).catch(e=>{if(e.status!==403){el('market-data').hidden=false;el('md-message').textContent=e.message;}});

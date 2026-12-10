@@ -45,7 +45,7 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         temp = Path(folder)
         env = {**os.environ, "INVESTPILOT_DATABASE_URL": "", "INVESTPILOT_AUTH_ENABLED": "false",
-               "INVESTPILOT_DB": str(temp / "paper.db"), "INVESTPILOT_AI_DB": str(temp / "ai.db"),
+               "INVESTPILOT_DB": str(temp / "paper.db"),
                "INVESTPILOT_AUTH_DB": str(temp / "auth.db"), "INVESTPILOT_DATA_DIR": str(temp),
                "INVESTPILOT_REAL_ORDERS": "true", "INVESTPILOT_AUTO_REBALANCE": "true", "TOSS_CLIENT_ID": "", "TOSS_CLIENT_SECRET": "",
                "TOSS_ACCOUNT_SEQ": "", "TOSS_STREAM_ENABLED": "false", "NEWS_RSS_URLS": "",

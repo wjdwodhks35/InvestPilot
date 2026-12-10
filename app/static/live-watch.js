@@ -4,8 +4,6 @@ const cards = new Map();
 const sellCards = new Map();
 const groups = {
     holding: document.getElementById("watch-holdings"),
-    candidate: document.getElementById("watch-candidates"),
-    buy: document.getElementById("watch-buy-signals"),
 };
 const sellList = document.getElementById("watch-sell");
 const sellSetup = document.getElementById("sell-setup");
@@ -13,8 +11,6 @@ const sellHoldingsSlot = document.getElementById("sell-holdings-slot");
 const holdingSlot = document.getElementById("holding-slot");
 const sellNote = document.getElementById("sell-note");
 const status = document.getElementById("watch-status");
-const buyNote = document.getElementById("buy-note");
-const observation = document.getElementById("watch-observation");
 const switches = [...document.querySelectorAll(".watch-switch button")];
 const errorBox = document.getElementById("watch-error");
 const refreshButton = document.getElementById("watch-refresh");
@@ -71,13 +67,6 @@ window.addEventListener("hashchange", () => {
     openLinkedCard();
 });
 
-function displayGroup(item) {
-    return item.group === "candidate" && item.fresh && item.signal.action === "buy" ? "buy" : item.group;
-}
-
-function setBuyNote(message) {
-    if (buyNote.textContent !== message) buyNote.textContent = message;
-}
 
 function makeCard(item) {
     const node = document.getElementById("watch-card").content.firstElementChild.cloneNode(true);
@@ -321,7 +310,7 @@ function renderSellReview(items, holdingsAt, hasHoldingError) {
     else setSellNote(`축소 기준에 도달한 보유종목 ${signals.length}개`);
 }
 
-function renderPage({connection, items, errors, at, holdings_at: holdingsAt, alerts, real_orders: realOrders, candidate_source: source}) {
+function renderPage({connection, items, errors, at, holdings_at: holdingsAt, alerts, real_orders: realOrders}) {
     window.renderRealOrders?.(realOrders, () => requestMarket("GET"));
     const message = (connection.connected ? "토스 실시간 연결됨"
         : connection.stream_enabled && connection.configured ? "토스 실시간 연결 대기 중" : "토스 실시간 시세 설정 필요")
@@ -330,11 +319,12 @@ function renderPage({connection, items, errors, at, holdings_at: holdingsAt, ale
     const errorsText = Object.values(errors).join(" ");
     if (errorBox.textContent !== errorsText) errorBox.textContent = errorsText;
     renderSellReview(items, holdingsAt, Boolean(errors.holdings));
-    const byGroup = {holding: [], candidate: [], buy: []};
+    const byGroup = {holding: []};
     const symbols = new Set();
     for (const item of items) {
+        if (item.group !== "holding") continue;
         symbols.add(item.symbol);
-        byGroup[displayGroup(item)].push(item);
+        byGroup.holding.push(item);
     }
     const flagged = byGroup.holding.filter(item => ["risk", "caution"].includes(item.holding_assessment?.status));
     const risks = flagged.filter(item => item.holding_assessment.status === "risk").length;
@@ -356,21 +346,10 @@ function renderPage({connection, items, errors, at, holdings_at: holdingsAt, ale
             sibling = node.nextElementSibling;
         }
     }
-    const buyCount = groups.buy.childElementCount;
-    const candidateCount = buyCount + groups.candidate.childElementCount;
-    observation.hidden = groups.candidate.childElementCount === 0;
-    setBuyNote(buyCount ? `매수 확인 가격을 돌파한 후보 ${buyCount}개`
-        : errors.candidates || !at ? "후보를 조회하면 매수 신호를 확인할 수 있습니다."
-        : !candidateCount ? "현재 조건을 충족하는 후보가 없습니다."
-        : "현재 매수 신호가 없습니다. 관찰 후보에서 매수 확인 가격을 설정할 수 있습니다.");
     openLinkedCard();
     document.getElementById("holding-note").textContent = holdingsAt
         ? `잔고 조회 ${time.format(new Date(holdingsAt))} · ${groups.holding.childElementCount}종목`
         : "토스 계좌를 연결하고 갱신하면 보유종목이 표시됩니다.";
-    document.getElementById("candidate-note").textContent = at
-        ? `갱신 ${time.format(new Date(at))} · ${source === "flow"
-            ? "KRX 거래대금 증가와 외국인·기관 순매수 상위 종목" : "거래대금 상위 15개"}에서 조건을 충족한 후보 ${candidateCount}개`
-        : "국내 보통주의 거래대금과 외국인·기관 수급을 분석합니다.";
     if (connection.configured && !started && !refreshing) refreshMarket();
 }
 
@@ -391,10 +370,7 @@ async function requestMarket(method) {
         status.textContent = "연결 확인 필요";
         renderSellReview([], null, true);
         setSellNote("시세를 다시 확인할 때까지 매도 검토를 보류합니다.");
-        setBuyNote("시세를 다시 확인할 때까지 매수 신호를 보류합니다.");
         assessmentSummary.hidden = true;
-        groups.candidate.prepend(...groups.buy.children);
-        observation.hidden = groups.candidate.childElementCount === 0;
         for (const card of cards.values()) {
             card.key = undefined;
             const {field} = card;

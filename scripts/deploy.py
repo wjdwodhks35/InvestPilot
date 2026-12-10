@@ -35,7 +35,7 @@ def prepare(environment):
             raise ValueError('외부 DB 연결에는 TLS가 필요합니다.')
     data=Path(env.get('INVESTPILOT_DATA_DIR','data')).resolve()
     data.mkdir(parents=True,exist_ok=True)
-    for key,name in [('INVESTPILOT_DB','investpilot.db'),('INVESTPILOT_AI_DB','ai-paper.db'),('INVESTPILOT_AUTH_DB','auth.db')]:
+    for key,name in [('INVESTPILOT_DB','investpilot.db'),('INVESTPILOT_AUTH_DB','auth.db')]:
         path=Path(env.get(key,str(data/name))).resolve()
         if not path.is_relative_to(data):raise ValueError('배포 DB는 영구 데이터 경로 아래에 저장해야 합니다.')
         env[key]=str(path)
@@ -55,7 +55,7 @@ def main():
     print('InvestPilot 운영 서버 시작',flush=True)
     print('플랫폼: '+origin+'/',flush=True)
     print('로그인: '+origin+'/login',flush=True)
-    print('예측 비교: '+origin+'/lab/comparison',flush=True)
+    print('자산 배분: '+origin+'/allocation',flush=True)
     # No plaintext bootstrap password is passed to the application process.
     os.execvpe(sys.executable,[sys.executable,'-m','uvicorn','app.main:app','--host','0.0.0.0',
                              '--port',str(port),'--workers','1'],environment)

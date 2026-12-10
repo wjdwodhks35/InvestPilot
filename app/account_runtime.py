@@ -4,15 +4,14 @@ from pathlib import Path
 import os
 import threading
 from app.engine import Engine
-from app.experiments.ai_paper import Wallet, OllamaExperiment
 
 current_user=ContextVar('investpilot_user',default='owner')
 
 
 class AccountRuntime:
-    def __init__(self,engine,wallet,experiment):
-        self.items={'owner':dict(engine=engine,wallet=wallet,experiment=experiment)}
-        self.lock=threading.RLock();self.tasks={}
+    def __init__(self,engine):
+        self.items={'owner':dict(engine=engine)}
+        self.lock=threading.RLock()
 
     def get(self,user_id=None):
         user_id=user_id or current_user.get()
@@ -21,9 +20,7 @@ class AccountRuntime:
                 import re
                 if not re.fullmatch('[0-9a-f]{32}',user_id): raise ValueError('Invalid account identity')
                 root=Path(os.getenv('INVESTPILOT_DATA_DIR','data'))/'accounts'/user_id
-                engine=Engine(root/'paper.db',tenant=user_id)
-                wallet=Wallet(root/'ai.db',tenant=user_id)
-                self.items[user_id]=dict(engine=engine,wallet=wallet,experiment=OllamaExperiment(wallet))
+                self.items[user_id]=dict(engine=Engine(root/'paper.db',tenant=user_id))
             return self.items[user_id]
 
 

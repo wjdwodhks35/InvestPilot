@@ -40,7 +40,7 @@ def test_completed_bars_and_no_orders(tmp_path):
     assert len(buy["history"]) == 1
     assert decision(watch, engine, 15, held=True)["signal"]["action"] == "wait"
     assert decision(watch, engine, 17)["signal"]["action"] == "unavailable"
-    assert engine.snapshot()["orders"] == []
+    assert no_paper_orders(engine)
 
 
 def test_connection_gap_and_new_configuration_invalidate_signal(tmp_path):
@@ -97,6 +97,11 @@ def test_subscription_replaces_symbols_and_keeps_paper_feed(tmp_path):
     asyncio.run(scenario())
 
 
+def no_paper_orders(engine):
+    with engine.db() as c:
+        return c.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0
+
+
 def mock_read(path, *, account=False, client=None, params=None):
     if path == "/api/v1/holdings":
         assert account is True
@@ -106,18 +111,10 @@ def mock_read(path, *, account=False, client=None, params=None):
             {"symbol": "AAPL", "quantity": "1.5", "name": "애플", "currency": "USD",
              "lastPrice": "200", "averagePurchasePrice": "185"},
         ]}
-    if path == "/api/v1/rankings":
-        return {"rankedAt": (START + timedelta(seconds=1)).isoformat(),
-                "rankings": [{"symbol": s, "currency": "KRW"} for s in (SYMBOL, "005930", "069500")]}
-    if path == "/api/v1/stocks":
-        assert SYMBOL not in params["symbols"]
-        return [{"symbol": s, "name": name, "market": "KOSPI", "status": "ACTIVE",
-                 "isCommonShare": True, "currency": "KRW", "securityType": security}
-                for s, name, security in (("005930", "삼성전자", "STOCK"), ("069500", "ETF", "ETF"))]
     if path == "/api/v1/prices":
         return [{"symbol": code, "timestamp": START.isoformat(),
                  "currency": "USD" if code == "AAPL" else "KRW",
-                 "lastPrice": {"AAPL": "204", SYMBOL: "64100", "005930": "218"}[code]}
+                 "lastPrice": {"AAPL": "204", SYMBOL: "64100"}[code]}
                 for code in params["symbols"].split(",")]
     assert path == "/api/v1/candles"
     assert params["interval"] == "1d"
@@ -128,30 +125,24 @@ def mock_read(path, *, account=False, client=None, params=None):
                         for i in range(-1, 21)]}
 
 
-def test_refresh_uses_account_and_real_ranking_with_read_only_requests(tmp_path):
+def test_refresh_reads_only_holdings_with_read_only_requests(tmp_path):
     broker = TossBroker(Engine(tmp_path / "owner.db"))
+    paths = []
 
-    async def read(*args, **kwargs):
-        return mock_read(*args, **kwargs)
+    async def read(path, **kwargs):
+        paths.append(path)
+        return mock_read(path, **kwargs)
 
     broker.read = read
     data = asyncio.run(refresh_watch(broker, START))
-    assert [(row["symbol"], row["group"]) for row in data["items"]] == [
-        (SYMBOL, "holding"), ("AAPL", "holding"), ("005930", "candidate"),
-    ]
+    assert [(row["symbol"], row["group"]) for row in data["items"]] == [(SYMBOL, "holding"), ("AAPL", "holding")]
     assert data["items"][0]["return_pct"] == 6.83
     assert data["items"][1]["price"] == 204
-    assert data["items"][2]["level"]["as_of"] == "2026-12-07"
-    assert data["items"][2]["level"]["sessions"] == 21
-    assert data["items"][2]["buy_review_range"] == {"lower": 210, "upper": 230}
-    assert all("buy_review_range" not in row for row in data["items"][:2])
-    assert all("sell_review_price" in row and "sell_target_price" in row for row in data["items"][:2])
-    assert "sell_review_price" not in data["items"][2] and "sell_target_price" not in data["items"][2]
-    assert broker.watch_symbols == {SYMBOL, "005930"}
-    assert data["items"][2]["market"] == "KOSPI"
-    assert data["scan"]["pool"] == 15 and data["scan"]["passed"] == 1
-    assert data["scan"]["eligible"] >= 1 and data["scan"]["ranked"] >= data["scan"]["eligible"]
-    assert broker.engine.snapshot()["orders"] == []
+    assert data["items"][0]["level"]["as_of"] == "2026-12-07"
+    assert all("sell_review_price" in row and "sell_target_price" in row for row in data["items"])
+    assert broker.watch_symbols == {SYMBOL}
+    assert "/api/v1/rankings" not in paths and "/api/v1/stocks" not in paths
+    assert no_paper_orders(broker.engine)
 
 
 def test_feature_routes_use_current_scoped_universe(tmp_path, monkeypatch):

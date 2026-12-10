@@ -112,33 +112,26 @@ def test_legacy_encrypted_settings_claimed_only_by_owner(tmp_path):
     assert SettingsStore(tmp_path/'settings.db',key,database_url='').load()=={'client_id':''}
 
 
-def test_account_paper_wallets_rules_and_ai_controls_are_isolated(tmp_path,monkeypatch):
+def test_account_storage_is_isolated(tmp_path,monkeypatch):
     from app.account_runtime import AccountRuntime,Scoped,current_user
     from app.engine import Engine
-    from app.experiments.ai_paper import Wallet,OllamaExperiment
     monkeypatch.setenv('INVESTPILOT_DATA_DIR',str(tmp_path))
     monkeypatch.setenv('INVESTPILOT_DATABASE_URL','')
-    engine=Engine(tmp_path/'owner.db');wallet=Wallet(tmp_path/'owner-ai.db')
-    runtime=AccountRuntime(engine,wallet,OllamaExperiment(wallet))
-    proxy=Scoped(runtime,'engine');ai=Scoped(runtime,'experiment')
+    engine=Engine(tmp_path/'owner.db')
+    runtime=AccountRuntime(engine)
+    proxy=Scoped(runtime,'engine')
     owner_token=current_user.set('owner')
     try:
-        proxy.quote('005930',10000,0);proxy.order('005930','buy',2,'owner-paper-order')
-        ai.wallet.reset(123456);ai.automatic=True
+        proxy.assign_categories(['005930'],'owner-category')
         account_id='a'*32
         token=current_user.set(account_id)
         try:
-            assert proxy.snapshot()['orders']==[] and proxy.snapshot()['cash']==1000000
-            assert ai.wallet.state()['cash']==100000 and ai.automatic is False
-            proxy.quote('005930',10000,0);proxy.order('005930','buy',1,'second-paper-order')
-            ai.wallet.reset(654321)
+            assert proxy.categories()=={}
+            proxy.assign_categories(['005930'],'second-category')
         finally: current_user.reset(token)
-        assert proxy.snapshot()['cash']==980000
-        assert len(proxy.snapshot()['orders'])==1
-        assert ai.wallet.state()['cash']==123456 and ai.automatic is True
-        reopened=AccountRuntime(engine,wallet,OllamaExperiment(wallet))
-        assert reopened.get(account_id)['engine'].snapshot()['cash']==990000
-        assert reopened.get(account_id)['wallet'].state()['cash']==654321
+        assert proxy.categories()=={'005930':'owner-category'}
+        reopened=AccountRuntime(engine)
+        assert reopened.get(account_id)['engine'].categories()=={'005930':'second-category'}
     finally: current_user.reset(owner_token)
 
 
@@ -146,11 +139,10 @@ def test_actual_platform_routes_use_authenticated_account_context(tmp_path,monke
     from app import main
     from app.account_runtime import AccountRuntime,Scoped
     from app.engine import Engine
-    from app.experiments.ai_paper import Wallet,OllamaExperiment
     from app.settings import BrokerAccounts
     monkeypatch.setenv('INVESTPILOT_DATABASE_URL','');monkeypatch.setenv('INVESTPILOT_DATA_DIR',str(tmp_path))
-    engine=Engine(tmp_path/'paper.db');wallet=Wallet(tmp_path/'ai.db')
-    runtime=AccountRuntime(engine,wallet,OllamaExperiment(wallet))
+    engine=Engine(tmp_path/'paper.db')
+    runtime=AccountRuntime(engine)
     monkeypatch.setattr(main,'account_runtime',runtime)
     monkeypatch.setattr(main,'engine',Scoped(runtime,'engine'))
     owner_broker=TossBroker(engine);apply_config(owner_broker,{})
@@ -159,7 +151,7 @@ def test_actual_platform_routes_use_authenticated_account_context(tmp_path,monke
     monkeypatch.setattr(main,'broker_accounts',manager)
     app=FastAPI()
     for route in main.app.router.routes:
-        if getattr(route,'path',None) in ('/api/state','/api/quotes','/api/orders','/api/broker/holdings','/api/broker/holdings/refresh','/api/broker/accounts','/api/integrations'):
+        if getattr(route,'path',None) in ('/api/state','/api/broker/categories','/api/broker/holdings','/api/broker/holdings/refresh','/api/broker/accounts','/api/integrations'):
             app.router.routes.append(route)
     app.middleware('http')(main.account_scope)
     auth=AuthStore(tmp_path/'auth.db',database_url='');auth.configure('admin','platform-admin-password-123');auth.add_user('second','platform-second-password-123')
@@ -169,19 +161,16 @@ def test_actual_platform_routes_use_authenticated_account_context(tmp_path,monke
         def login(name,password):
             assert client.post('/api/auth/login',headers=origin,json={'username':name,'password':password}).status_code==200
         login('admin','platform-admin-password-123')
-        client.post('/api/quotes',headers=origin,json={'symbol':'005930','price':10000,'change':0})
-        assert client.post('/api/orders',headers=origin,json={'symbol':'005930','side':'buy','qty':2,'request_id':'owner-route-order'}).status_code==200
+        category=lambda name: client.put('/api/broker/categories',headers=origin,json={'symbol':'005930','category':name})
+        assert category('owner-category').json()=={'005930':'owner-category'}
         manager.get('owner')['broker'].holdings={'items':[{'name':'owner-private'}]}
         login('second','platform-second-password-123')
-        assert client.get('/api/state').json()['cash']==1000000
-        assert client.get('/api/state').json()['orders']==[]
+        assert client.get('/api/state').status_code==200
         assert client.get('/api/broker/holdings').json() is None
         assert client.get('/api/integrations').json()['broker']['configured'] is False
-        client.post('/api/quotes',headers=origin,json={'symbol':'005930','price':10000,'change':0})
-        client.post('/api/orders',headers=origin,json={'symbol':'005930','side':'buy','qty':1,'request_id':'second-route-order'})
-        assert client.get('/api/state').json()['cash']==990000
+        assert category('second-category').json()=={'005930':'second-category'}
         login('admin','platform-admin-password-123')
-        assert client.get('/api/state').json()['cash']==980000
+        assert category('owner-category').json()=={'005930':'owner-category'}
         assert client.get('/api/broker/holdings').json()['items'][0]['name']=='owner-private'
 
 

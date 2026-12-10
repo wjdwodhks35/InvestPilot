@@ -37,8 +37,9 @@ class BrokerTests(unittest.TestCase):
             b.consume(frame(now-timedelta(seconds=90),'5000'))
             self.assertEqual(e.market_state()[0]['price'],10000)
             self.assertEqual(len(e.market_history('053800')),1)
-            self.assertEqual(e.snapshot()['quotes'],[])
-            self.assertEqual(e.snapshot()['orders'],[])
+            with e.db() as c:
+                self.assertEqual(c.execute('SELECT COUNT(*) FROM quotes').fetchone()[0],0)
+                self.assertEqual(c.execute('SELECT COUNT(*) FROM orders').fetchone()[0],0)
     def test_missing_credentials_and_read_only(self):
         async def scenario():
             with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,{'TOSS_CLIENT_ID':'','TOSS_CLIENT_SECRET':''}):

@@ -213,11 +213,6 @@ def test_web_start_failure_cancels_collector(monkeypatch):
     from types import SimpleNamespace
     from app import main
     events=[]
-    async def research(snapshot):
-        try:
-            await asyncio.Event().wait()
-        finally:
-            events.append('research-stopped')
     async def collection_loop():
         try:
             await asyncio.Event().wait()
@@ -228,13 +223,11 @@ def test_web_start_failure_cancels_collector(monkeypatch):
         raise RuntimeError('test-startup-failure')
     async def stop():
         events.append('brokers-stopped')
-    monkeypatch.setattr(main,'ai_experiment',SimpleNamespace(loop=research))
     monkeypatch.setattr(main,'collector',SimpleNamespace(enabled=True,loop=collection_loop))
     monkeypatch.setattr(main,'broker_accounts',SimpleNamespace(start=start,stop=stop))
-    monkeypatch.setattr(main,'account_runtime',SimpleNamespace(tasks={}))
     async def run():
         with pytest.raises(RuntimeError,match='test-startup-failure'):
             async with main.lifespan(main.app):
                 pytest.fail('Failed startup must not serve')
     asyncio.run(run())
-    assert set(events)=={'research-stopped','collector-stopped','brokers-stopped'}
+    assert set(events)=={'collector-stopped','brokers-stopped'}

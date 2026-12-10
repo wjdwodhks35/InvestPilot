@@ -1,8 +1,7 @@
-"""Persistent paper trading. Monetary amounts use integer KRW throughout."""
+"""Per-account storage: news, market ticks, portfolio categories, FX and dividend settings."""
 from app.storage import Database
 import json
-from datetime import datetime, timezone, timedelta
-from decimal import Decimal
+from datetime import datetime, timezone
 import threading
 
 WATCHLIST = [
@@ -45,104 +44,9 @@ class Engine:
     def setting(self, c, key):
         return json.loads(c.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone()[0])
 
-    def rules(self, rules):
-        with self.db() as c:
-            c.execute("UPDATE settings SET value=? WHERE key='rules'", (json.dumps(rules),))
-
     def snapshot(self):
         with self.db() as c:
-            positions = []
-            settings = {row['key']: json.loads(row['value']) for row in c.execute(
-                "SELECT key,value FROM settings WHERE key IN ('price_source','cash','rules')"
-            )}
-            source = settings['price_source']
-            table='market_quotes' if source=='toss_live' else 'quotes'
-            for row in c.execute(f'SELECT p.*,q.price,q.at FROM positions p LEFT JOIN {table} q USING(symbol)'):
-                p = dict(row)
-                p['return_pct'] = round((p['price'] * p['qty'] / p['cost'] - 1) * 100, 2) if p['price'] else None
-                positions.append(p)
-            return dict(mode='paper', price_source=source, broker_connected=False,
-                cash=settings['cash'], rules=settings['rules'],
-                positions=positions, quotes=[dict(x) for x in c.execute('SELECT * FROM quotes')],
-                orders=[dict(x) for x in c.execute('SELECT * FROM orders ORDER BY at DESC LIMIT 100')],
-                news=[dict(x) for x in c.execute('SELECT n.*,m.source,m.published_at,b.summary AS feed_summary FROM news n LEFT JOIN news_metadata m USING(id) LEFT JOIN news_briefs b USING(id) ORDER BY COALESCE(m.published_at,n.at) DESC,n.id LIMIT 50')],
-                watchlist=[dict(symbol=s, name=n, theme=t) for s,n,t in WATCHLIST])
-
-    def _order(self, symbol, side, qty, request_id, reason='수동 가상 주문'):
-        with self.db() as c:
-            c.execute('BEGIN IMMEDIATE')
-            existing = c.execute('SELECT * FROM orders WHERE id=?', (request_id,)).fetchone()
-            if existing:
-                if (existing['symbol'], existing['side'], existing['qty']) != (symbol, side, qty):
-                    raise ValueError('같은 요청 ID에 다른 주문을 사용할 수 없습니다')
-                return dict(existing)
-            rules = self.setting(c, 'rules')
-            if rules['paused']: raise ValueError('긴급 정지 중입니다')
-            source=self.setting(c,'price_source')
-            table='market_quotes' if source=='toss_live' else 'quotes'
-            q = c.execute(f'SELECT * FROM {table} WHERE symbol=?', (symbol,)).fetchone()
-            if not q: raise ValueError('선택한 시세 소스에 가격이 없습니다. 시세를 조회하세요')
-            age = (datetime.now(timezone.utc)-datetime.fromisoformat(q['at'])).total_seconds()
-            if age < -5 or age > 60: raise ValueError('가격이 60초 이상 경과했습니다. 갱신하세요')
-            amount = q['price'] * qty
-            cash = self.setting(c, 'cash')
-            p = c.execute('SELECT * FROM positions WHERE symbol=?', (symbol,)).fetchone()
-            now = datetime.now(timezone.utc)
-            if side == 'buy':
-                if amount > rules['max_order']: raise ValueError('주문금액 한도 초과')
-                if source=='manual' and q['change'] >= rules['surge_limit']: raise ValueError('급등 신규매수 제한')
-                day = (now + timedelta(hours=9)).date()
-                start = datetime.combine(day, datetime.min.time(), timezone.utc) - timedelta(hours=9)
-                end = start + timedelta(days=1)
-                spent = c.execute("SELECT COALESCE(SUM(qty*price),0) FROM orders WHERE side='buy' AND at>=? AND at<?", (start.isoformat(), end.isoformat())).fetchone()[0]
-                if spent + amount > rules['daily_buy_limit']: raise ValueError('일일 매수금액 한도 초과')
-                if cash < amount: raise ValueError('가상 현금 부족')
-                c.execute('INSERT INTO positions VALUES (?,?,?,?) ON CONFLICT(symbol) DO UPDATE SET qty=excluded.qty,cost=excluded.cost,peak=excluded.peak',
-                    (symbol, (p['qty'] if p else 0)+qty, (p['cost'] if p else 0)+amount, max(p['peak'] if p else 0,q['price'])))
-                cash -= amount
-            else:
-                if not p or qty > p['qty']: raise ValueError('보유수량 부족')
-                remaining = p['qty']-qty
-                if remaining:
-                    c.execute('UPDATE positions SET qty=?,cost=? WHERE symbol=?', (remaining, p['cost']*remaining//p['qty'], symbol))
-                else: c.execute('DELETE FROM positions WHERE symbol=?', (symbol,))
-                cash += amount
-            c.execute("UPDATE settings SET value=? WHERE key='cash'", (json.dumps(cash),))
-            c.execute('INSERT INTO orders VALUES (?,?,?,?,?,?,?)', (request_id,symbol,side,qty,q['price'],reason,now.isoformat()))
-            return dict(c.execute('SELECT * FROM orders WHERE id=?',(request_id,)).fetchone())
-
-    def order(self, *args, **kwargs):
-        with self.trade_lock:
-            return self._order(*args, **kwargs)
-
-    def quote(self, *args, **kwargs):
-        with self.trade_lock:
-            return self._quote(*args, **kwargs)
-
-    def _quote(self, symbol, price, change):
-        with self.db() as c:
-            if self.setting(c,'price_source')!='manual': raise ValueError('실제 시세 모드에서는 수동 가격을 사용할 수 없습니다')
-        now = datetime.now(timezone.utc).isoformat()
-        with self.db() as c:
-            c.execute('BEGIN IMMEDIATE')
-            c.execute('INSERT INTO quotes VALUES (?,?,?,?) ON CONFLICT(symbol) DO UPDATE SET price=excluded.price,change=excluded.change,at=excluded.at',(symbol,price,change,now))
-            c.execute('INSERT INTO price_history(symbol,price,at) VALUES (?,?,?)',(symbol,price,now))
-            c.execute('DELETE FROM price_history WHERE symbol=? AND id NOT IN (SELECT id FROM price_history WHERE symbol=? ORDER BY id DESC LIMIT 2000)',(symbol,symbol))
-            p = c.execute('SELECT * FROM positions WHERE symbol=?',(symbol,)).fetchone()
-            rules = self.setting(c, 'rules')
-            reason = None
-            if p:
-                peak = max(p['peak'],price)
-                c.execute('UPDATE positions SET peak=? WHERE symbol=?',(peak,symbol))
-                gain = (Decimal(price*p['qty'])/p['cost']-1)*100
-                peak_gain = (Decimal(peak*p['qty'])/p['cost']-1)*100
-                if gain <= -rules['stop_loss']: reason='손절'
-                elif gain >= rules['take_profit']: reason='목표수익 도달'
-                elif peak_gain >= rules['trailing_activation'] and (1-Decimal(price)/peak)*100 >= rules['trailing_stop']: reason='트레일링 스톱'
-        # Paper executions revalidate current quote and position under a transaction.
-        if reason and not rules['paused']:
-            return self.order(symbol,'sell',p['qty'],f'auto-{symbol}-{now}',reason)
-        return dict(symbol=symbol,price=price,reason=reason)
+            return dict(news=[dict(x) for x in c.execute('SELECT n.*,m.source,m.published_at,b.summary AS feed_summary FROM news n LEFT JOIN news_metadata m USING(id) LEFT JOIN news_briefs b USING(id) ORDER BY COALESCE(m.published_at,n.at) DESC,n.id LIMIT 50')])
 
     def news(self, news_id, title, url, symbol):
         matched = [n for s,n,t in WATCHLIST if n.lower() in title.lower()]
@@ -153,10 +57,6 @@ class Engine:
             c.execute('INSERT INTO news VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING',
                 (news_id,title,url,symbol,analysis,datetime.now(timezone.utc).isoformat()))
         return json.loads(analysis)
-
-    def history(self, symbol):
-        with self.db() as c:
-            return [dict(r) for r in c.execute('SELECT price,at FROM (SELECT id,price,at FROM price_history WHERE symbol=? ORDER BY id DESC LIMIT 300) ORDER BY id',(symbol,))]
 
     def ingest_news(self, item):
         with self.db() as c:
@@ -195,12 +95,6 @@ class Engine:
 
     def market_history(self,symbol):
         with self.db() as c:return [dict(x) for x in c.execute('SELECT price,at FROM (SELECT id,price,at FROM market_history WHERE symbol=? ORDER BY id DESC LIMIT 300) ORDER BY id',(symbol,))]
-
-    def price_source(self,source):
-        if source not in ['manual','toss_live']:raise ValueError('잘못된 시세 소스')
-        with self.trade_lock,self.db() as c:
-            c.execute("UPDATE settings SET value=? WHERE key='price_source'",(json.dumps(source),))
-        return {'price_source':source,'mode':'paper'}
 
     def categories(self,values=None):
         with self.db() as c:

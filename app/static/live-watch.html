@@ -19,17 +19,16 @@
     </div>
   </nav>
   <header class="hero compact-hero watch-hero">
-    <div><h1>실시간 매매 판단</h1><p>토스 보유종목과 국내 거래대금 상위 종목에서 추린 후보를 함께 봅니다.</p></div>
+    <div><h1>실시간 매매 판단</h1><p>토스 보유종목의 매도 검토 기준과 추세를 봅니다.</p></div>
     <a class="watch-news-link" href="/#news-area">뉴스·일정</a>
   </header>
   <div class="watch-switch" role="group" aria-label="종목 목록">
-    <button type="button" aria-controls="watch-buy-panel" aria-pressed="true">매수 후보</button>
-    <button type="button" aria-controls="watch-sell-panel" aria-pressed="false">매도 검토</button>
+    <button type="button" aria-controls="watch-sell-panel" aria-pressed="true">매도 검토</button>
     <button type="button" aria-controls="watch-holding-panel" aria-pressed="false">내 보유</button>
   </div>
   <section class="watch-status" aria-label="시세 연결">
     <span id="watch-status" role="status">시세 연결 확인 중…</span>
-    <div class="watch-actions"><button id="watch-refresh" type="button" class="outlined">보유종목·후보 갱신</button><a href="/settings">토스 연결 설정</a></div>
+    <div class="watch-actions"><button id="watch-refresh" type="button" class="outlined">보유종목 갱신</button><a href="/settings">토스 연결 설정</a></div>
   </section>
   <p id="watch-error" role="alert"></p>
   <section id="real-orders" class="real-orders" aria-labelledby="real-orders-title" hidden>
@@ -51,18 +50,7 @@
       </form>
     </details>
   </section>
-  <section id="watch-buy-panel" class="watch-panel" aria-labelledby="candidates-title">
-    <h2 id="candidates-title">매수 후보</h2>
-    <p id="candidate-note">국내 거래대금과 외국인·기관 수급으로 후보를 확인하는 중입니다.</p>
-    <h3>매수 신호</h3>
-    <p id="buy-note" role="status">매수 기준 충족 여부를 확인하는 중입니다.</p>
-    <div id="watch-buy-signals" class="watch-grid"></div>
-    <div id="watch-observation" hidden>
-      <h3>관찰 후보</h3>
-      <div id="watch-candidates" class="watch-grid"></div>
-    </div>
-  </section>
-  <section id="watch-sell-panel" class="watch-panel" aria-labelledby="sell-title" hidden>
+  <section id="watch-sell-panel" class="watch-panel" aria-labelledby="sell-title">
     <h2 id="sell-title">매도 검토</h2>
     <p>아래 보유종목에 <strong>매도 검토 기준가</strong>를 입력하고 저장하세요. 장중 5분봉 종가가 기준가 이하로 마감하면 상단에 표시됩니다. 실주문 승인 모드를 켠 경우에도 직접 승인한 주문만 전송됩니다.</p>
     <h3>매도 검토 신호</h3>
@@ -82,8 +70,8 @@
   <details class="quiet-details watch-help">
     <summary>판단 기준</summary>
     <p>보유 상태는 시세, 20일선, 최근 20거래일 수익률과 저장한 매도 검토 기준가를 사용합니다. 장중 이탈이 확인되거나 단기 추세가 약하면 위험, 기준가에 가깝거나 20일선에서 멀어지면 주의, 20일선과 20거래일 수익률이 함께 양호하면 추세 양호로 표시합니다. 기업 실적과 계좌 내 비중은 이 평가에 포함되지 않습니다.</p>
-    <p>매수 신호는 후보의 5분봉 종가가 설정한 매수 확인 가격을 상향 돌파할 때 표시됩니다. 매도 검토는 토스 보유종목의 5분봉 종가가 설정한 매도 검토 기준가 이하일 때 표시됩니다.</p>
-    <p>매수 후보의 기술적 위치는 최근 최대 60거래일의 저점~고점을 다섯 구간으로 나눈 값입니다. 낮은 순서대로 발·무릎·허리·어깨·머리로 표시합니다.</p>
+    <p>매도 검토는 토스 보유종목의 5분봉 종가가 설정한 매도 검토 기준가 이하일 때 표시됩니다.</p>
+    <p>기술적 위치는 최근 최대 60거래일의 저점~고점을 다섯 구간으로 나눈 값입니다. 낮은 순서대로 발·무릎·허리·어깨·머리로 표시합니다.</p>
     <p>한국 시간 평일 09:00~15:30의 체결을 관찰합니다. 연결 시작·재연결 직후의 부분 봉은 제외합니다. 기준은 직접 설정합니다. 국내 숫자 6자리 종목은 실시간 판단을 제공하고, 그 외 종목은 조회 현재가와 일봉을 표시합니다.</p>
   </details>
 </main>
