@@ -112,6 +112,26 @@
 }
 .watch-card [data-field="selection"]:empty { display: none; }
 
+.real-orders { padding: clamp(.75rem, 3vw, 1.25rem); border: 2px solid #202020; border-radius: 14px; background: #fff; }
+.real-orders[hidden], .real-orders [hidden] { display: none; }
+.real-orders-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .35rem .65rem; }
+.real-orders-heading h2 { margin: 0; }
+.real-orders-heading .chip { background: #e3e3e3; color: #262626; }
+.real-orders-heading .chip[data-on="true"] { background: #202020; color: #fff; }
+.real-orders-list { display: grid; gap: .65rem; margin: .5rem 0; padding: 0; list-style: none; }
+.real-orders-list:empty { display: none; }
+.real-orders-list > li { display: grid; gap: .5rem; padding: .75rem; border: 1px solid #bdbdbd; border-radius: 10px; background: #f6f6f6; }
+.real-orders-list h3 { margin: 0; font-size: 1rem; }
+.real-orders-list p { margin: .2rem 0; font-variant-numeric: tabular-nums; }
+.real-orders-actions { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; }
+.real-orders-actions label { display: grid; gap: .2rem; font-size: .8rem; }
+.real-orders-actions input { width: 6.5rem; min-height: 44px; }
+.real-orders-actions button { min-height: 44px; }
+.real-orders-settings { display: grid; gap: .6rem; margin-top: .75rem; }
+.real-orders-settings label { display: grid; gap: .2rem; }
+.real-orders-settings .real-orders-toggle { display: flex; align-items: center; gap: .5rem; min-height: 44px; }
+.real-orders-settings button { justify-self: start; min-height: 44px; }
+
 .watch-assessment {
   margin-block: .75rem;
   padding: .75rem;

@@ -1,0 +1,58 @@
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.table-wrap { overflow-x: auto; }
+.rb-switches { display: flex; flex-wrap: wrap; gap: .4rem; }
+.rb-switches .chip[data-on="true"] { background: #202020; color: #fff; }
+#rb-message:empty, #rb-open-orders:empty, #rb-expiry:empty { display: none; }
+#rb-message { padding: .6rem .8rem; border: 1px solid #777; border-radius: 8px; background: #f6f6f6; }
+.rb-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+.rb-heading h2 { margin: 0; }
+.rb-heading button, .rb-approve-row button, #rb-add, form button { min-height: 44px; }
+.rb-target-table input { width: 100%; min-width: 6rem; }
+.rb-target-table td:last-child { width: 1%; }
+.rb-settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 0 1rem; }
+.rb-settings-grid label { display: grid; }
+.rb-warnings { margin: .5rem 0; padding-left: 1.2rem; }
+.rb-warnings:empty { display: none; }
+.rb-action { display: inline-block; min-width: 2.6rem; padding: 2px 6px; border: 1px solid #525252; border-radius: 5px; font-weight: 650; text-align: center; }
+.rb-action[data-action="유지"] { border-style: dashed; font-weight: 400; }
+.rb-action[data-action="축소"], .rb-action[data-action="확대"] { background: #202020; color: #fff; border-color: #202020; }
+td.rb-reason { text-align: left !important; min-width: 14rem; }
+td.rb-reason small { display: block; }
+.rb-orders { display: grid; gap: .65rem; margin: .5rem 0; padding: 0; list-style: none; }
+.rb-orders > li { display: grid; gap: .3rem; padding: .75rem; border: 1px solid #bdbdbd; border-radius: 10px; background: #f6f6f6; }
+.rb-orders > li[data-side="SELL"] { border-left: 4px solid #202020; }
+.rb-orders > li[data-side="BUY"] { border-left: 4px dashed #525252; }
+.rb-orders p { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.rb-orders p:empty, .rb-orders [hidden] { display: none; }
+.rb-pick { display: flex; align-items: center; gap: .5rem; min-height: 44px; margin: 0 !important; }
+.rb-pick input { width: 22px; height: 22px; }
+.rb-order-actions { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; }
+.rb-order-actions label { display: grid; margin: 0 !important; }
+.rb-order-actions input { width: 7rem; min-height: 44px; margin-bottom: 0 !important; }
+.rb-order-actions button { min-height: 44px; }
+.rb-after { margin-block: .75rem; padding: .75rem; border: 1px solid #bdbdbd; border-radius: 10px; }
+.rb-after h3 { margin: 0 0 .4rem; font-size: 1rem; }
+.rb-after table { width: 100%; }
+#rb-dialog { max-width: min(34rem, calc(100vw - 2rem)); border: 2px solid #202020; border-radius: 14px; padding: 1.25rem; }
+#rb-dialog::backdrop { background: #0008; }
+#rb-dialog ul { padding-left: 1.1rem; }
+.rb-confirm { display: flex; gap: .5rem; align-items: flex-start; }
+.rb-confirm input { width: 22px; height: 22px; flex: none; }
+.rb-dialog-actions { display: flex; justify-content: flex-end; gap: .5rem; }
+.rb-dialog-actions button { min-height: 44px; }
+@media (max-width: 600px) {
+  .rb-heading button { width: 100%; }
+  .rb-approve-row button { width: 100%; margin-bottom: .4rem; }
+}
+.rb-target-table button { white-space: nowrap; min-height: 41px; }
+.rb-orders .chip { justify-self: start; }
+@media (max-width: 600px) {
+  .rb-positions-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .rb-positions-table, .rb-positions-table tbody { display: block; }
+  .rb-positions-table tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem .75rem; padding: .75rem 0; border-bottom: 1px solid #d4d4d4; }
+  .rb-positions-table td { display: flex; flex-direction: column; padding: 0 !important; border: 0 !important; text-align: left !important; min-width: 0 !important; overflow-wrap: anywhere; }
+  .rb-positions-table td:not(:first-child)::before { content: attr(data-label); font-size: 10px; color: #525252; }
+  .rb-positions-table td:first-child, .rb-positions-table td.rb-reason { grid-column: 1 / -1; }
+  .rb-positions-table td.rb-reason { display: block; }
+  .rb-positions-table td.rb-reason::before { display: block; margin-bottom: 2px; }
+}
