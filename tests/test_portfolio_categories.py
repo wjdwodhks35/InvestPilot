@@ -103,13 +103,12 @@ def test_dividend_too_small_zero_yield_and_fractional():
 def platform(tmp_path,monkeypatch):
     from app import main
     from app.account_runtime import AccountRuntime,Scoped
-    from app.experiments.ai_paper import Wallet,OllamaExperiment
     from app.settings import SettingsStore,BrokerAccounts
     from app.broker import TossBroker
     monkeypatch.setenv('INVESTPILOT_DATABASE_URL','')
     monkeypatch.setenv('INVESTPILOT_DATA_DIR',str(tmp_path))
-    owner=Engine(tmp_path/'paper.db');wallet=Wallet(tmp_path/'ai.db')
-    runtime=AccountRuntime(owner,wallet,OllamaExperiment(wallet))
+    owner=Engine(tmp_path/'paper.db')
+    runtime=AccountRuntime(owner)
     manager=BrokerAccounts(SettingsStore(tmp_path/'settings.db',database_url=''),TossBroker(owner))
     manager.engine_for=lambda uid:runtime.get(uid)['engine']
     monkeypatch.setattr(main,'engine',Scoped(runtime,'engine'))

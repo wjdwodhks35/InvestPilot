@@ -52,9 +52,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: python -m pip install -r requirements-lab.txt -r requirements-mcp.txt pytest
+      - run: python -m pip install -r requirements-mcp.txt pytest
       - run: python -m pytest -q
-      - run: node --check app/static/settings.js && node --check app/static/comparison.js && node --check app/static/login.js && node --check app/static/auth.js && node --check app/static/us-lab.js && node --check app/static/portfolio.js && node --check app/static/dividends.js && node --check app/static/fx.js && node --check app/static/workspace.js && node --check app/static/charts.js
+      - run: node --check app/static/settings.js && node --check app/static/login.js && node --check app/static/auth.js && node --check app/static/live-watch.js && node --check app/static/portfolio.js && node --check app/static/dividends.js && node --check app/static/fx.js && node --check app/static/workspace.js && node --check app/static/charts.js
   browser:
     runs-on: ubuntu-latest
     steps:
@@ -64,14 +64,13 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt playwright
       - run: python -m playwright install --with-deps chromium
-      - run: python scripts/check_comparison_ui.py
       - run: python -m scripts.check_portfolio_ui
       - run: python -m scripts.check_auth_ui
       - run: python -m scripts.check_settings_ui
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: comparison-ui-verification
+          name: ui-verification
           path: data/ui-verification/
   windows-launcher:
     runs-on: windows-latest

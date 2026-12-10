@@ -5,30 +5,24 @@ from datetime import datetime, timezone
 from dotenv import load_dotenv
 load_dotenv()
 from pathlib import Path
-from typing import Literal
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from app.engine import Engine
-from app.experiments.api import router as experiments_router
-from app.experiments.ai_api import create_ai_router
-from app.experiments.ai_paper import Wallet, OllamaExperiment, Snapshot
 
 from app.settings import SettingsStore, apply_config, create_settings_router, BrokerAccounts, request_user, connection_error
 from app.broker import TossBroker
 from app.holding_context import HoldingContext
-from app.integrations import NewsService, analyze, news_id
+from app.integrations import NewsService, analyze
 from app.collection import Collector
 from app.market_calendar import market_events
 from app.live_watch import WatchRule, save_rule
 from app.alerts import AlertMonitor
 from app.telegram_settings import SECRET_NAME as TELEGRAM_SECRET, create_telegram_router
 from app.telegram_bot import TelegramBot
-from app.market_data_settings import SECRET_NAME as MARKET_DATA_SECRET, create_market_data_router
-from app.market_flow import scanner as flow_scanner
 from app.dashboard_signals import MOVE_PERCENT, dashboard_signals
-from app.watch_market import (WATCH_REFRESH_SECONDS, holding_assessment, refresh_watch, refresh_watch_if_due, timestamp,
+from app.watch_market import (WATCH_REFRESH_SECONDS, holding_assessment, refresh_watch_if_due, timestamp,
                                watch_holdings_current)
 from app import real_orders, rebalance, rebalance_auto, allocation, paper_rebalance, strategy_paper
 import httpx
@@ -44,8 +38,7 @@ async def lifespan(app):
 
 @asynccontextmanager
 async def web_lifespan(app):
-    tasks=[asyncio.create_task(ai_experiment.loop(ai_snapshot)),asyncio.create_task(alert_monitor.loop()),
-           asyncio.create_task(telegram_bot.loop())]
+    tasks=[asyncio.create_task(alert_monitor.loop()),asyncio.create_task(telegram_bot.loop())]
     if rebalance_auto.server_enabled(): tasks.append(asyncio.create_task(auto_rebalancer.loop()))
     if paper_rebalance.server_enabled():
         tasks.append(asyncio.create_task(paper_rebalancer.loop()))
@@ -57,18 +50,12 @@ async def web_lifespan(app):
         yield
     finally:
         await broker_accounts.stop()
-        for task in account_runtime.tasks.values(): task.cancel()
-        for task in account_runtime.tasks.values():
-            try: await task
-            except asyncio.CancelledError: pass
-        account_runtime.tasks.clear()
         for task in tasks: task.cancel()
         for task in tasks:
             try: await task
             except asyncio.CancelledError: pass
 
 app = FastAPI(title='InvestPilot', version='0.2.0', lifespan=lifespan)
-app.include_router(experiments_router)
 engine = Engine(os.environ.get('INVESTPILOT_DB','data/investpilot.db'))
 news_service = NewsService(engine)
 holding_context = HoldingContext()
@@ -88,10 +75,6 @@ try:
 except ValueError:
     saved_telegram=None
 alert_monitor=AlertMonitor(broker_accounts,saved_telegram)
-try:
-    flow_scanner.configure(settings_store.load_secret(MARKET_DATA_SECRET))
-except ValueError:
-    pass
 async def restart_broker(config):
     await broker_accounts.restart('owner',config)
 
@@ -99,14 +82,9 @@ app.include_router(create_settings_router(settings_store,broker,broker_settings_
 # Read-only commands on the alert bot; its engine is the owner's (update claims live there).
 telegram_bot=TelegramBot(alert_monitor,broker_accounts,lambda: broker_accounts.get('owner')['broker'].engine)
 app.include_router(create_telegram_router(settings_store,alert_monitor,telegram_bot))
-app.include_router(create_market_data_router(settings_store,flow_scanner))
-ai_wallet=Wallet(os.environ.get('INVESTPILOT_AI_DB','data/ai-paper.db'))
-ai_experiment=OllamaExperiment(ai_wallet)
 from app.account_runtime import AccountRuntime, Scoped, current_user
-account_runtime=AccountRuntime(engine,ai_wallet,ai_experiment)
+account_runtime=AccountRuntime(engine)
 engine=Scoped(account_runtime,'engine')
-ai_wallet=Scoped(account_runtime,'wallet')
-ai_experiment=Scoped(account_runtime,'experiment')
 broker_accounts.engine_for=lambda user_id: account_runtime.get(user_id)['engine']
 
 
@@ -126,75 +104,15 @@ async def account_scope(request:Request,call_next):
     user_id=request_user(request)
     token=current_user.set(user_id)
     try:
-        if user_id!='owner' and user_id not in account_runtime.tasks:
+        if user_id!='owner' and user_id not in account_runtime.items:
             # Creating account storage connects to the database: keep it off the event loop.
-            instance=(await asyncio.to_thread(account_runtime.get,user_id))['experiment']
-            account_runtime.tasks[user_id]=asyncio.create_task(instance.loop(ai_snapshot))
+            await asyncio.to_thread(account_runtime.get,user_id)
         return await call_next(request)
     finally: current_user.reset(token)
-
-def ai_snapshot():
-    quotes=[q for q in engine.market_state() if q['symbol']=='005930']
-    if not quotes:return None
-    q=quotes[0]
-    try:
-        snapshot=Snapshot(price=q['price'],at=q['at'],source='toss_live',news=engine.snapshot()['news'][:20])
-    except ValueError:return None
-    from app.experiments.ai_api import market_context
-    snapshot.indicators=market_context(snapshot.at)
-    return snapshot
-
-app.include_router(create_ai_router(ai_experiment,ai_snapshot,lambda:engine.snapshot()['news'],lambda:engine.market_history('005930')))
-
-# Separate account-scoped US wallet; KRW accounting includes reference FX changes.
-us_wallets={}
-def us_wallet_for():
-    user=current_user.get()
-    with account_runtime.lock:
-        if user not in us_wallets:
-            us_wallets[user]=Wallet(Path(os.getenv('INVESTPILOT_DATA_DIR','data'))/'accounts'/user/'us-ai.db',tenant=None if user=='owner' else user,namespace='ai_us',initially_paused=True)
-        return us_wallets[user]
-async def us_market_for():
-    item=broker_accounts.get(current_user.get())
-    try:
-        async with item['lock']:
-            prices=await item['broker'].read('/api/v1/prices',params={'symbols':'NVDA,AMD,AVGO,MSFT'})
-            fx=await item['broker'].read('/api/v1/exchange-rate',params={'baseCurrency':'USD','quoteCurrency':'KRW'})
-        return prices,fx
-    except Exception as exc:raise HTTPException(502,connection_error(exc)) from None
-from app.experiments.us_paper import create_us_router
-app.include_router(create_us_router(us_wallet_for,us_market_for))
 
 static = Path(__file__).parent/'static'
 app.mount('/static', StaticFiles(directory=static), name='static')
 
-class Quote(BaseModel):
-    symbol: str = Field(pattern=r'^\d{6}$')
-    price: int = Field(gt=0, le=100000000)
-    change: float = Field(ge=-100, le=1000)
-class Order(BaseModel):
-    symbol: str = Field(pattern=r'^\d{6}$')
-    side: Literal['buy','sell']
-    qty: int = Field(gt=0,le=1000000)
-    request_id: str = Field(min_length=8,max_length=100)
-class Rules(BaseModel):
-    take_profit: float = Field(default=15,gt=0,le=1000)
-    stop_loss: float = Field(default=7,gt=0,le=100)
-    trailing_stop: float = Field(default=5,gt=0,le=100)
-    trailing_activation: float = Field(default=10,gt=0,le=1000)
-    max_order: int = Field(default=100000,gt=0,le=10000000)
-    daily_buy_limit: int = Field(default=200000,gt=0,le=10000000)
-    surge_limit: float = Field(default=15,gt=0,le=100)
-    paused: bool = False
-class News(BaseModel):
-    news_id: str = Field(min_length=8,max_length=200)
-    title: str = Field(min_length=1,max_length=500)
-    url: str = Field(default='',max_length=2000)
-    symbol: str = Field(default='',pattern=r'^(\d{6})?$')
-
-def run(fn,*args):
-    try: return fn(*args)
-    except ValueError as e: raise HTTPException(409,str(e)) from e
 @app.get('/settings')
 def settings_page(): return FileResponse(static/'settings.html')
 
@@ -202,16 +120,6 @@ def settings_page(): return FileResponse(static/'settings.html')
 def home(): return FileResponse(static/'index.html')
 @app.get('/api/state')
 def state(): return engine.snapshot()
-@app.post('/api/quotes')
-def quote(q:Quote): return run(engine.quote,q.symbol,q.price,q.change)
-@app.post('/api/orders')
-def order(o:Order): return run(engine.order,o.symbol,o.side,o.qty,o.request_id)
-@app.put('/api/rules')
-def rules(r:Rules):
-    engine.rules(r.model_dump())
-    return r
-@app.post('/api/news')
-def news(n:News): return engine.news(news_id(n.title,n.url),n.title,n.url,n.symbol)
 
 @app.get('/api/market-events')
 def upcoming_market_events():
@@ -234,8 +142,6 @@ async def analyze_news(item_id:str):
         raise HTTPException(502,'AI 연결에 실패했습니다. API 설정과 연결 상태를 확인하세요') from exc
     engine.save_analysis(item_id,result)
     return result
-@app.get('/api/history/{symbol}')
-def history(symbol:str): return engine.history(symbol)
 
 @app.get('/api/broker/accounts')
 async def accounts(request:Request):
@@ -333,7 +239,7 @@ async def refresh_live_watch(request: Request):
 async def update_live_watch(symbol: str, rule: WatchRule, request: Request):
     live_broker = broker_accounts.get(request_user(request))["broker"]
     if symbol not in live_broker.watch_symbols:
-        raise HTTPException(404, "실시간 판단을 지원하는 보유종목 또는 후보를 선택하세요.")
+        raise HTTPException(404, "실시간 판단을 지원하는 보유종목을 선택하세요.")
     await asyncio.to_thread(save_rule, engine, symbol, rule, datetime.now(timezone.utc))
     return rule
 
@@ -672,34 +578,13 @@ async def refresh_strategies(request: Request):
     return await strategy_view(request)
 
 
-@app.get('/api/market/quotes')
-def market_quotes(): return engine.market_state()
-@app.get('/api/market/history/{symbol}')
-def market_history(symbol:str): return engine.market_history(symbol)
-
-@app.get("/lab/us")
-def us_lab(): return FileResponse(static/"us-lab.html")
-
-@app.get("/lab")
-def lab(): return FileResponse(static/"lab.html")
-
-@app.get('/lab/comparison')
-def lab_comparison(): return FileResponse(static/'comparison.html')
-
 from app.auth import AuthSettings, AuthStore, install_auth
 auth_store = AuthStore(os.getenv('INVESTPILOT_AUTH_DB','data/auth.db'))
 install_auth(app, auth_store, AuthSettings.environment(), static)
 
-class PaperSource(BaseModel):
-    source: Literal['manual','toss_live']
-class MarketRefresh(BaseModel):
-    symbol: str | None = Field(default=None,pattern=r'^\d{6}$')
 class CategoryInput(BaseModel):
     symbol: str = Field(pattern=r'^[A-Za-z0-9.\-]{1,20}$')
     category: str = Field(min_length=1,max_length=40)
-
-@app.put('/api/paper/source')
-def paper_source(data:PaperSource):return engine.price_source(data.source)
 
 class CategoryBatch(BaseModel):
     symbols: list[str] = Field(min_length=1, max_length=200)
@@ -756,30 +641,6 @@ def portfolio_breakdown(request:Request):
         cached = history[-1] if history else None
     return breakdown(item['broker'].holdings, engine.categories(),
                      fx=cached, retrieved_at=item.get('holdings_retrieved_at'))
-
-@app.post('/api/market/refresh')
-async def market_refresh(data:MarketRefresh,request:Request):
-    from decimal import Decimal
-    from datetime import datetime,timezone
-    from app.engine import WATCHLIST
-    symbols=[data.symbol] if data.symbol else [s for s,n,t in WATCHLIST]
-    item=broker_accounts.get(request_user(request))
-    try:
-        async with item['lock']:
-            prices=await item['broker'].read('/api/v1/prices',params={'symbols':','.join(symbols)})
-        accepted=[]
-        for q in prices:
-            if q.get('symbol') not in symbols or q.get('currency')!='KRW':continue
-            stamp=datetime.fromisoformat(q['timestamp'].replace('Z','+00:00'))
-            price=Decimal(q['lastPrice'])
-            if not stamp.tzinfo or not price.is_finite() or price<=0 or price!=price.to_integral_value() or price>100000000:continue
-            age=(datetime.now(timezone.utc)-stamp).total_seconds()
-            if age< -5 or age>60:continue
-            await asyncio.to_thread(engine.market_tick,q['symbol'],int(price),stamp.astimezone(timezone.utc).isoformat())
-            accepted.append(q['symbol'])
-        return {'updated':accepted,'message':'시세 조회 완료' if accepted else '60초 이내 시세가 없습니다. 장 마감·거래 중단·응답 시각을 확인하세요.'}
-    except Exception as exc:raise HTTPException(502,connection_error(exc)) from None
-
 
 @app.get('/api/collection/status')
 async def collection_status(request: Request):

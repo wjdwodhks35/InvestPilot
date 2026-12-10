@@ -54,35 +54,6 @@ def check_telegram(page,artifacts,label):
     page.unroute('**/api/settings/telegram');page.unroute('**/api/settings/telegram/detect');page.unroute('**/api/settings/telegram/test')
 
 
-def check_market_data(page,artifacts,label):
-    """Save KRX/KIS keys through the real API; the provider test is mocked."""
-    page.reload();page.wait_for_function("document.getElementById('md-status').textContent.includes('키 3개')")
-    assert page.locator('#md-test').is_disabled() and page.locator('#md-disconnect').is_disabled()
-    assert page.locator('#md-krx-link').get_attribute('href')=='https://openapi.krx.co.kr/'
-    assert page.locator('#md-kis-link').get_attribute('href')=='https://apiportal.koreainvestment.com/'
-    assert page.locator('#md-krx-link').is_visible() and page.locator('#md-kis-link').is_visible()
-    page.locator('#md-krx').fill('synthetic-krx');page.locator('#md-kis-key').fill('synthetic-kis')
-    page.locator('#md-kis-secret').fill('synthetic-kis-secret')
-    page.get_by_role('button',name='키 저장',exact=True).click()
-    page.wait_for_function("document.getElementById('md-message').textContent.includes('저장했습니다')")
-    page.wait_for_function("document.getElementById('md-status').textContent.includes('수급 기반 후보 켜짐')")
-    assert page.locator('#md-krx').input_value()=='' and 'synthetic-kis-secret' not in page.locator('body').inner_text()
-    assert '화면에 저장됨' in page.locator('#md-kis-secret').get_attribute('placeholder')
-    page.route('**/api/settings/market-data/test',lambda route:route.fulfill(json={
-        'results':{'krx':{'ok':True,'message':'KRX 일별매매정보 2026-12-09 조회 성공'},'kis':{'ok':True,'message':'한국투자증권 접근 토큰 발급 성공'}},
-        'storage_ready':True,'storage_error':None,'keys':{'krx_api_key':'settings','kis_app_key':'settings','kis_app_secret':'settings'},
-        'configured':True,'source':'settings','scan_at':None,'candidates':None,'scan_running':False,'scan_error':None}))
-    page.get_by_role('button',name='수급 키 테스트',exact=True).click()
-    page.wait_for_function("document.getElementById('md-message').textContent.includes('토큰 발급 성공')")
-    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-    page.locator('#market-data').screenshot(path=str(artifacts/f'settings-market-data-{label}.png'))
-    page.unroute('**/api/settings/market-data/test')
-    page.once('dialog',lambda dialog:dialog.accept())
-    page.get_by_role('button',name='저장한 키 삭제',exact=True).click()
-    page.wait_for_function("document.getElementById('md-message').textContent.includes('삭제했습니다')")
-    assert page.locator('#md-disconnect').is_disabled()
-
-
 def main():
     root=Path(__file__).resolve().parents[1]
     artifacts=root/'data/ui-verification';artifacts.mkdir(parents=True,exist_ok=True)
@@ -92,10 +63,9 @@ def main():
         AuthStore(temp/'auth.db',database_url='').configure('owner',password)
         env={**os.environ,'INVESTPILOT_DATABASE_URL':'','INVESTPILOT_AUTH_ENABLED':'true',
             'INVESTPILOT_AUTH_SECURE_COOKIE':'false','INVESTPILOT_PUBLIC_ORIGIN':origin,
-            'INVESTPILOT_AUTH_DB':str(temp/'auth.db'),'INVESTPILOT_DB':str(temp/'paper.db'),
-            'INVESTPILOT_AI_DB':str(temp/'ai.db'),'INVESTPILOT_DATA_DIR':str(temp),
+            'INVESTPILOT_AUTH_DB':str(temp/'auth.db'),'INVESTPILOT_DB':str(temp/'paper.db'),'INVESTPILOT_DATA_DIR':str(temp),
             'INVESTPILOT_SETTINGS_KEY':Fernet.generate_key().decode(),
-            'TOSS_CLIENT_ID':'','TOSS_CLIENT_SECRET':'','KRX_API_KEY':'','KIS_APP_KEY':'','KIS_APP_SECRET':'','TOSS_STREAM_ENABLED':'false','NEWS_RSS_URLS':''}
+            'TOSS_CLIENT_ID':'','TOSS_CLIENT_SECRET':'','TOSS_STREAM_ENABLED':'false','NEWS_RSS_URLS':''}
         with (temp/'server.log').open('w') as log:
             server=subprocess.Popen([sys.executable,'-m','uvicorn','app.main:app','--port','8012'],cwd=root,env=env,stdout=log,stderr=log)
             try:
@@ -161,7 +131,6 @@ def main():
                     for width,height,label in [(1440,1000,'desktop'),(390,844,'mobile')]:
                         page.set_viewport_size({'width':width,'height':height})
                         check_telegram(page,artifacts,label)
-                        check_market_data(page,artifacts,label)
                     page.locator('#new-username').fill('second-ui')
                     page.locator('#new-password').fill('synthetic-second-password-123')
                     page.get_by_role('button',name='계정 추가',exact=True).click()

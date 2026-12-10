@@ -50,7 +50,7 @@ def main():
         AuthStore(temp/'auth.db',database_url='').configure('test-owner','browser-portfolio-test-123')
         env={**os.environ,'INVESTPILOT_DATABASE_URL':'','INVESTPILOT_AUTH_ENABLED':'true',
              'INVESTPILOT_AUTH_SECURE_COOKIE':'false','INVESTPILOT_PUBLIC_ORIGIN':origin,
-             'INVESTPILOT_DB':str(temp/'paper.db'),'INVESTPILOT_AI_DB':str(temp/'ai.db'),
+             'INVESTPILOT_DB':str(temp/'paper.db'),
              'INVESTPILOT_AUTH_DB':str(temp/'auth.db'),'INVESTPILOT_DATA_DIR':str(temp),
              'TOSS_CLIENT_ID':'','TOSS_CLIENT_SECRET':'','TOSS_ACCOUNT_SEQ':'','TOSS_STREAM_ENABLED':'false',
              'NEWS_RSS_URLS':'','OPENAI_API_KEY':'','INVESTPILOT_MCP_ENABLED':'false','INVESTPILOT_COLLECTION_ENABLED':'false'}

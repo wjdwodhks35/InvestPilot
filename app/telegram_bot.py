@@ -1,4 +1,4 @@
-"""Read-only Telegram commands on the existing alert bot: /holdings, /candidates, /rebalance, /help.
+"""Read-only Telegram commands on the existing alert bot: /holdings, /rebalance, /help.
 
 One receiver owns getUpdates for the saved bot. Chat detection on the settings screen reads
 the private chats this receiver has seen instead of calling getUpdates itself, so the two
@@ -14,21 +14,18 @@ leaves any stored plan (including one waiting for approval) untouched.
 import asyncio
 import logging
 import re
-import time
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from defusedxml import ElementTree
 
 import httpx
 
 from app import rebalance
 from app.alerts import kst_time
 from app.dashboard_signals import MAX_QUOTE_AGE, MOVE_PERCENT, dashboard_signals, session_change
-from app.market_flow import flow_reason
 from app.live_watch import KST, read_setting, regular_hours, write_setting
 from app.telegram_settings import call
-from app.watch_market import CANDIDATE_MAX_DISTANCE, refresh_watch_if_due, timestamp, watch_holdings_current
+from app.watch_market import refresh_watch_if_due, timestamp, watch_holdings_current
 
 log = logging.getLogger(__name__)
 OFFSET_KEY = "telegram_bot_updates"
@@ -37,22 +34,18 @@ IDLE_SECONDS = 5
 RETRY_SECONDS = 15
 MAX_TEXT = 3800
 STALE_INTRADAY = timedelta(minutes=30)
-INDEX_URL = "https://fchart.stock.naver.com/sise.nhn?symbol={symbol}&timeframe=day&count=5&requestType=0"
-INDEX_TTL = 60
 
 COMMANDS = [
     ("holdings", "내 보유 종목과 검토 구간"),
-    ("candidates", "장중 관찰 후보"),
     ("rebalance", "리밸런싱 미리보기"),
     ("help", "사용법"),
 ]
 ALIASES = {
     "/holdings": "holdings", "내 보유": "holdings", "보유": "holdings",
-    "/candidates": "candidates", "장중 후보": "candidates", "후보": "candidates",
     "/rebalance": "rebalance", "리밸런싱": "rebalance",
     "/help": "help", "/start": "help", "도움말": "help",
 }
-KEYBOARD = {"keyboard": [[{"text": "내 보유"}, {"text": "장중 후보"}], [{"text": "리밸런싱"}, {"text": "도움말"}]],
+KEYBOARD = {"keyboard": [[{"text": "내 보유"}, {"text": "리밸런싱"}], [{"text": "도움말"}]],
             "resize_keyboard": True, "is_persistent": True}
 UNREGISTERED = "이 채팅은 InvestPilot에 등록되지 않았습니다. 계좌 정보는 설정 화면에서 연결한 개인 채팅에만 답합니다."
 
@@ -152,50 +145,6 @@ def quote_note(row, now):
 
 # ---------------------------------------------------------------- index (Naver daily chart)
 
-def parse_index(body, now):
-    """Latest daily bar vs the one before it -> {close, change, date}. Today's bar moves intraday."""
-    text = body.decode("euc-kr", errors="replace")
-    root = ElementTree.fromstring(re.sub(r"<\?xml[^>]*\?>", "", text, count=1))
-    bars = []
-    for item in root.iter("item"):
-        values = item.get("data", "").split("|")
-        try:
-            day = datetime.strptime(values[0], "%Y%m%d").date()
-            close = Decimal(values[4])
-        except (IndexError, ValueError, ArithmeticError):
-            continue
-        if close > 0 and day <= now.astimezone(KST).date():
-            bars.append((day, close))
-    bars.sort()
-    if len(bars) < 2:
-        raise ValueError("index bars")
-    (_, previous), (day, close) = bars[-2], bars[-1]
-    return {"close": float(close), "change": float((close / previous - 1) * 100), "date": day.isoformat()}
-
-
-class IndexReader:
-    def __init__(self, client_factory=None):
-        self.client_factory = client_factory or (lambda: httpx.AsyncClient(timeout=8, trust_env=False))
-        self.cache = (float("-inf"), None)
-
-    async def __call__(self, now):
-        if time.monotonic() - self.cache[0] < INDEX_TTL and self.cache[1]:
-            return self.cache[1]
-        result = {}
-        async with self.client_factory() as client:
-            for name in ("KOSPI", "KOSDAQ"):
-                try:
-                    response = await client.get(INDEX_URL.format(symbol=name))
-                    response.raise_for_status()
-                    result[name] = parse_index(response.content, now)
-                except (httpx.HTTPError, ValueError, ElementTree.ParseError, UnicodeError):
-                    result[name] = None
-        self.cache = (time.monotonic(), result)
-        return result
-
-
-# ---------------------------------------------------------------- reports
-
 async def holdings_report(account, now, near_percent, refresh=refresh_watch_if_due):
     broker = account["broker"]
     if not broker.status()["configured"]:
@@ -253,88 +202,6 @@ async def holdings_report(account, now, near_percent, refresh=refresh_watch_if_d
     return clip(lines)
 
 
-async def candidates_report(account, now, read_indices, refresh=refresh_watch_if_due):
-    broker = account["broker"]
-    if not broker.status()["configured"]:
-        return "토스 API가 연결되지 않았습니다. InvestPilot 설정에서 먼저 연결하세요."
-    try:
-        await refresh(account)
-    except Exception:
-        log.warning("telegram candidates refresh failed")
-    data = broker.watch_data
-    try:
-        indices = await read_indices(now)
-    except Exception:
-        indices = {}
-    lines = [f"[장중 후보] {kst_time(now)} 조회 · {session_note(now)}"]
-    for name, label in (("KOSPI", "코스피"), ("KOSDAQ", "코스닥")):
-        index = (indices or {}).get(name)
-        lines.append(f"{label} {index['close']:,.2f} ({signed(index['change'])}, {index['date']})" if index
-                     else f"{label} 조회 실패 · 지수 대비 강세 판단 보류")
-    scan = data.get("scan") or {}
-    data_at = kst_time(data.get("at")) if data.get("at") else "조회 기록 없음"
-    flow_source = data.get("candidate_source") == "flow"
-    if flow_source:
-        lines.append(f"스캔: KRX 일별 거래대금 + 한국투자증권 외국인·기관 수급 상위 {scan.get('ranked') or 0}개 → "
-                     f"보유 제외 코스피·코스닥 정상거래 보통주 {scan.get('eligible', 0)}개 · 데이터 {data_at}")
-        lines.append(f"기준: 외국인·기관 순매수 지속 + 20일선 위 0~{CANDIDATE_MAX_DISTANCE}% · 최근 20거래일 상승 (상위 5개)")
-    else:
-        if scan.get("ranked") is not None:
-            lines.append(f"스캔: 토스 국내 거래대금 상위 {scan['ranked']}개(투자주의 제외) → 보유 제외 코스피·코스닥 "
-                         f"정상거래 보통주 {scan['eligible']}개 · 데이터 {data_at}")
-        else:
-            lines.append(f"스캔: 토스 국내 거래대금 상위 {scan.get('pool', 15)}개 · 순위 데이터 없음 · 데이터 {data_at}")
-        lines.append(f"기준: 20일선 위 0~{CANDIDATE_MAX_DISTANCE}% · 최근 20거래일 수익률 양수 (상위 5개)")
-        if data["errors"].get("flow"):
-            lines.append(f"참고: {data['errors']['flow']}")
-
-    candidates = [row for row in data["items"] if row["group"] == "candidate"]
-    holds = []
-    if data["errors"].get("candidates"):
-        holds.append(data["errors"]["candidates"])
-    if scan.get("no_level"):
-        holds.append(f"일봉이 부족한 {scan['no_level']}개는 판단하지 못했습니다.")
-    if data["errors"].get("levels"):
-        holds.append(data["errors"]["levels"])
-    if data["errors"].get("prices"):
-        holds.append(data["errors"]["prices"])
-    if not candidates:
-        if holds or scan.get("ranked") is None:
-            lines.append("")
-            lines.append("판단 보류: " + (" ".join(holds) or "후보 데이터를 아직 조회하지 못했습니다."))
-        else:
-            lines.append("")
-            lines.append(f"기준 통과 0건 (검토 {scan.get('eligible', 0)}개)")
-        return clip(lines)
-
-    lines.append(f"기준 통과 {len(candidates)}건")
-    if holds:
-        lines.append("참고: " + " ".join(holds))
-    rows = await asyncio.to_thread(broker.live_watch.snapshot, broker.engine, broker.connected, now, candidates)
-    for row in rows:
-        at = timestamp(row.get("at"))
-        change = session_change(row["price"], at, "KRW", broker.watch_candles.get(row["symbol"], (None, {}))[1]) \
-            if row.get("price") and at else None
-        index = (indices or {}).get(row.get("market"))
-        if change is None:
-            relative = "당일 등락률 계산 불가"
-        elif index is None:
-            relative = f"당일 {signed(float(change))} · 지수 대비 판단 보류"
-        else:
-            relative = f"당일 {signed(float(change))} · {row.get('market')} 대비 {float(change) - index['change']:+.2f}%p"
-        level = row.get("level") or {}
-        band = row.get("buy_review_range")
-        lines.append("")
-        lines.append(f"{row['name']} {money(row['price'], 'KRW')} · 시세 {quote_note(row, now)}")
-        lines.append(f"  {relative}")
-        if row.get("flow"):
-            lines.append(f"  수급: {flow_reason(row['flow'])}")
-        lines.append(f"  근거: 20일선 대비 {signed(level.get('distance20'))}, 20거래일 수익률 {signed(level.get('return20'))}")
-        if band:
-            lines.append(f"  다시 확인: {money(band['lower'], 'KRW')}(20일선) 위 유지 · {money(band['upper'], 'KRW')} 넘으면 과열")
-    return clip(lines)
-
-
 async def rebalance_report(account, engine, now, base_url):
     link = f"{base_url}/rebalance" if base_url else "InvestPilot 리밸런싱 화면"
     settings, plans = await asyncio.to_thread(rebalance.load, engine)
@@ -382,7 +249,7 @@ async def rebalance_report(account, engine, now, base_url):
 def help_text(base_url):
     lines = ["[InvestPilot 봇 사용법]", "조회만 합니다. 주문은 만들거나 보내지 않습니다."]
     lines += [f"/{name} · {description}" for name, description in COMMANDS]
-    lines.append("아래 버튼(내 보유, 장중 후보, 리밸런싱, 도움말)으로도 조회할 수 있습니다.")
+    lines.append("아래 버튼(내 보유, 리밸런싱, 도움말)으로도 조회할 수 있습니다.")
     lines.append(base_url or "InvestPilot 웹에서 자세히 확인하세요.")
     return "\n".join(lines)
 
@@ -390,14 +257,13 @@ def help_text(base_url):
 # ---------------------------------------------------------------- receiver
 
 class TelegramBot:
-    def __init__(self, monitor, accounts, engine_for, *, client_factory=None, read_indices=None,
+    def __init__(self, monitor, accounts, engine_for, *, client_factory=None,
                  refresh=refresh_watch_if_due):
         self.monitor = monitor
         self.accounts = accounts
         self.engine_for = engine_for
         self.client_factory = client_factory or (
             lambda: httpx.AsyncClient(timeout=LONG_POLL_SECONDS + 10, trust_env=False))
-        self.read_indices = read_indices or IndexReader()
         self.refresh = refresh
         self.lock = asyncio.Lock()
         self.seen = {}  # bot id -> newest private chat (id, label) seen by the receiver
@@ -471,8 +337,6 @@ class TelegramBot:
         account = self.accounts.get("owner")
         if command == "holdings":
             return await holdings_report(account, now, self.monitor.near_percent, self.refresh)
-        if command == "candidates":
-            return await candidates_report(account, now, self.read_indices, self.refresh)
         if command == "rebalance":
             return await rebalance_report(account, self.engine_for(), now, base_url)
         if command == "help":

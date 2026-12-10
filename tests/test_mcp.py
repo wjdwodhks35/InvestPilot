@@ -248,7 +248,6 @@ def test_integrated_platform(tmp_path, monkeypatch, signing, collection_enabled)
         'INVESTPILOT_COLLECTION_ENABLED':'false',
         'INVESTPILOT_DATABASE_URL':'', 'INVESTPILOT_DATA_DIR':str(tmp_path),
         'INVESTPILOT_DB':str(tmp_path/'paper.db'),
-        'INVESTPILOT_AI_DB':str(tmp_path/'ai.db'),
         'INVESTPILOT_AUTH_DB':str(tmp_path/'auth.db'),
         'INVESTPILOT_SETTINGS_KEY':Fernet.generate_key().decode(),
         'INVESTPILOT_AUTH_ENABLED':'true', 'INVESTPILOT_AUTH_SECURE_COOKIE':'true',
@@ -298,14 +297,6 @@ def test_integrated_platform(tmp_path, monkeypatch, signing, collection_enabled)
     async def forbidden_lookup(symbol):
         pytest.fail('MCP or unauthenticated web requests must not fetch dividend data')
     monkeypatch.setattr(main.dividend_market, 'lookup', forbidden_lookup)
-    started, stopped = [], []
-    async def idle(snapshot):
-        started.append(True)
-        try:
-            await asyncio.Event().wait()
-        finally:
-            stopped.append(True)
-    monkeypatch.setattr(main.account_runtime.items['owner']['experiment'], 'loop', idle)
     headers = {'Accept':'application/json, text/event-stream',
                'Authorization':'Bearer '+token(signing), 'MCP-Protocol-Version':'2025-11-25'}
     call = {'jsonrpc':'2.0','id':1,'method':'tools/call',
@@ -323,7 +314,7 @@ def test_integrated_platform(tmp_path, monkeypatch, signing, collection_enabled)
         result = client.post('/mcp', headers=other_headers, json=call)
         assert 'AAPL' in result.text and 'MSFT' not in result.text
         assert seen == ['owner', other]
-        assert other not in main.account_runtime.items and not main.account_runtime.tasks
+        assert other not in main.account_runtime.items
         item = main.broker_accounts.items[other]
         assert item['broker'].engine is None and item['task'] is None
         # MCP bearer credentials cannot replace web login or authorize settings/orders/admin.
@@ -352,7 +343,6 @@ def test_integrated_platform(tmp_path, monkeypatch, signing, collection_enabled)
         # The normal web broker path attaches its paper engine on demand, sharing the same item.
         assert main.broker_accounts.get(other) is item
         assert item['broker'].engine is not None
-    assert started == [True] and stopped == [True]
     assert collection_events == (['start', 'stop'] if collection_enabled else [])
 
 

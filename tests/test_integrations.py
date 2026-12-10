@@ -50,14 +50,6 @@ class IntegrationTests(unittest.TestCase):
     def test_ai_missing_configuration(self):
         with patch.dict(os.environ,{'OPENAI_API_KEY':'','OPENAI_MODEL':''}):
             with self.assertRaises(ValueError):asyncio.run(analyze('news',''))
-    def test_history_and_concurrent_quote_sales(self):
-        from concurrent.futures import ThreadPoolExecutor
-        with tempfile.TemporaryDirectory() as tmp:
-            e=Engine(Path(tmp)/'db');e.quote('053800',10000,0)
-            e.order('053800','buy',5,'request-123')
-            with ThreadPoolExecutor(2) as pool:list(pool.map(lambda _:e.quote('053800',9000,0),range(2)))
-            self.assertEqual(len(e.snapshot()['orders']),2)
-            self.assertEqual(len(e.history('053800')),3)
 
 
 def test_feed_summary_backfills_without_replacing_analysis(tmp_path):

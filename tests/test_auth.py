@@ -30,7 +30,7 @@ def test_every_private_surface_requires_login(tmp_path):
     app,store=application(tmp_path)
     with TestClient(app) as c:
         assert c.get('/',follow_redirects=False).status_code==303
-        for path in ['/api/private','/api/experiments/top50/comparison','/openapi.json']:
+        for path in ['/api/private','/api/broker/breakdown','/openapi.json']:
             assert c.get(path).status_code==401
         assert c.get('/docs',follow_redirects=False).status_code==303
         assert c.get('/static/index.html',follow_redirects=False).status_code==303

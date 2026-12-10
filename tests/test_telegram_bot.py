@@ -110,19 +110,14 @@ async def no_refresh(account):
     return None
 
 
-async def indices(now):
-    return {"KOSPI": {"close": 2500.0, "change": 1.0, "date": "2026-12-10"},
-            "KOSDAQ": {"close": 800.0, "change": -0.5, "date": "2026-12-10"}}
-
-
-def make_bot(tmp_path, monkeypatch, broker=None, chat=str(CHAT), read_indices=indices):
+def make_bot(tmp_path, monkeypatch, broker=None, chat=str(CHAT)):
     for key in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "RENDER_EXTERNAL_URL"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://pilot.example")
     engine = broker.engine if broker else Engine(tmp_path / "p.db")
     broker = broker or FakeBroker(engine)
     monitor = alerts.AlertMonitor(Accounts(broker), {"bot_token": TOKEN, "chat_id": chat})
-    return tb.TelegramBot(monitor, Accounts(broker), lambda: engine, read_indices=read_indices,
+    return tb.TelegramBot(monitor, Accounts(broker), lambda: engine,
                           refresh=no_refresh), broker, engine
 
 
@@ -195,16 +190,16 @@ def test_help_lists_commands_link_and_korean_buttons(tmp_path, monkeypatch):
     poll(bot, fake)
     first, second, unknown = fake.sent()
     assert first["text"] == second["text"]
-    for command in ("/holdings", "/candidates", "/rebalance", "/help", "https://pilot.example"):
+    for command in ("/holdings", "/rebalance", "/help", "https://pilot.example"):
         assert command in first["text"]
     buttons = [b["text"] for row in first["reply_markup"]["keyboard"] for b in row]
-    assert buttons == ["내 보유", "장중 후보", "리밸런싱", "도움말"]
+    assert buttons == ["내 보유", "리밸런싱", "도움말"]
     assert "/help" in unknown["text"]
 
 
 def test_korean_buttons_map_to_commands():
-    assert [tb.command_of(t) for t in ("내 보유", "장중 후보", "리밸런싱", "도움말", "/HOLDINGS", "/start")] == \
-        ["holdings", "candidates", "rebalance", "help", "holdings", "help"]
+    assert [tb.command_of(t) for t in ("내 보유", "리밸런싱", "도움말", "/HOLDINGS", "/start", "/candidates")] == \
+        ["holdings", "rebalance", "help", "holdings", "help", None]
 
 
 def test_settings_detection_reads_the_receiver_instead_of_polling(tmp_path, monkeypatch):
@@ -257,74 +252,6 @@ def test_holdings_without_toss_connection(tmp_path, monkeypatch):
     assert "토스 API가 연결되지 않았습니다" in answer(bot, "holdings")
 
 
-# ---------------------------------------------------------------- /candidates
-
-def candidate(symbol, name, price, market="KOSPI"):
-    level = {"as_of": "2026-12-09", "sessions": 60, "close": 10000, "low": 8000, "high": 12000,
-             "ma20": 9500, "distance20": 5.26, "return20": 8.1, "range_percent": 50}
-    return holding(symbol, name, price, group="candidate", level=level, market=market,
-                   buy_review_range={"lower": 9500, "upper": 10450},
-                   selection_reason="20일선 위 0~10% · 최근 20거래일 상승")
-
-
-def test_candidates_show_scan_index_strength_and_recheck_price(tmp_path, monkeypatch):
-    engine = Engine(tmp_path / "p.db")
-    broker = FakeBroker(engine, [candidate("111111", "후보A", 10200)],
-                        scan={"pool": 15, "ranked": 15, "eligible": 9, "no_level": 0, "passed": 1})
-    broker.watch_candles = {"111111": (NOW, candles(10000, 10000))}
-    bot, *_ = make_bot(tmp_path, monkeypatch, broker)
-    text = answer(bot, "candidates")
-    assert "[장중 후보] 12/10 10:00 조회 · 장중" in text
-    assert "코스피 2,500.00 (+1.00%" in text and "코스닥 800.00 (-0.50%" in text
-    assert "거래대금 상위 15개" in text and "보통주 9개" in text and "기준 통과 1건" in text
-    assert "후보A ₩10,200" in text and "KOSPI 대비 +1.00%p" in text
-    assert "20일선 대비 +5.26%" in text and "다시 확인: ₩9,500(20일선)" in text
-
-
-def test_candidates_zero_and_insufficient_data(tmp_path, monkeypatch):
-    engine = Engine(tmp_path / "p.db")
-    zero = FakeBroker(engine, [], scan={"pool": 15, "ranked": 15, "eligible": 8, "no_level": 0, "passed": 0})
-    bot, *_ = make_bot(tmp_path, monkeypatch, zero)
-    assert "기준 통과 0건 (검토 8개)" in answer(bot, "candidates")
-
-    failed = FakeBroker(engine, [], errors={"candidates": "거래대금 순위를 조회하지 못했습니다."},
-                        scan={"pool": 15, "ranked": None, "eligible": 0, "no_level": 0, "passed": 0})
-    bot, *_ = make_bot(tmp_path, monkeypatch, failed)
-    text = answer(bot, "candidates")
-    assert "판단 보류: 거래대금 순위를 조회하지 못했습니다." in text and "0건" not in text
-
-    thin = FakeBroker(engine, [], scan={"pool": 15, "ranked": 15, "eligible": 6, "no_level": 4, "passed": 0})
-    bot, *_ = make_bot(tmp_path, monkeypatch, thin)
-    assert "판단 보류: 일봉이 부족한 4개는 판단하지 못했습니다." in answer(bot, "candidates")
-
-
-def test_candidates_index_failure_and_after_close(tmp_path, monkeypatch):
-    engine = Engine(tmp_path / "p.db")
-    broker = FakeBroker(engine, [candidate("111111", "후보A", 10200, market="KOSDAQ")],
-                        scan={"pool": 15, "ranked": 15, "eligible": 9, "no_level": 0, "passed": 1})
-    broker.watch_candles = {"111111": (NOW, candles(10000, 10000))}
-
-    async def broken(now):
-        raise httpx.ConnectError("down")
-    bot, *_ = make_bot(tmp_path, monkeypatch, broker, read_indices=broken)
-    text = answer(bot, "candidates")
-    assert "코스피 조회 실패 · 지수 대비 강세 판단 보류" in text and "지수 대비 판단 보류" in text
-
-    after = NOW.replace(hour=16)
-    report = asyncio.run(tb.candidates_report(Accounts(broker).get("owner"), after, indices, no_refresh))
-    assert "장 마감 후 · 종가 기준" in report
-
-
-def test_parse_index_from_naver_daily_chart():
-    body = ('<?xml version="1.0" encoding="EUC-KR" ?><protocol><chartdata symbol="KOSPI">'
-            '<item data="20261208|2480.1|2490|2470|2475.00|1" />'
-            '<item data="20261209|2475|2510|2470|2500.00|1" />'
-            '<item data="20261210|2500|2530|2495|2525.00|1" /></chartdata></protocol>').encode("euc-kr")
-    assert tb.parse_index(body, NOW) == {"close": 2525.0, "change": 1.0, "date": "2026-12-10"}
-    with pytest.raises(ValueError):
-        tb.parse_index(b"<protocol></protocol>", NOW)
-
-
 # ---------------------------------------------------------------- /rebalance
 
 def test_rebalance_without_targets_asks_for_settings(tmp_path, monkeypatch):
@@ -355,14 +282,13 @@ def test_rebalance_preview_keeps_waiting_plan_and_sends_nothing(tmp_path, monkey
 
 def test_whole_conversation_never_calls_the_order_api(tmp_path, monkeypatch):
     engine = Engine(tmp_path / "p.db")
-    broker = FakeBroker(engine, [holding("005930", "삼성전자", 70000), candidate("111111", "후보A", 10200)],
-                        scan={"pool": 15, "ranked": 15, "eligible": 9, "no_level": 0, "passed": 1})
+    broker = FakeBroker(engine, [holding("005930", "삼성전자", 70000)])
     bot, *_ = make_bot(tmp_path, monkeypatch, broker)
     rebalance.save_settings(engine, rebalance.RebalanceSettings(targets={"005930": 50}))
     fake = FakeTelegram([message(i, text) for i, text in enumerate(
-        ["/holdings", "장중 후보", "리밸런싱", "/rebalance", "도움말"], start=1)])
-    assert poll(bot, fake) == 5
-    assert len(fake.sent()) == 5 and broker.trades == []
+        ["/holdings", "리밸런싱", "/rebalance", "도움말"], start=1)])
+    assert poll(bot, fake) == 4
+    assert len(fake.sent()) == 4 and broker.trades == []
     assert all("오류" not in s["text"] for s in fake.sent())
 
 
@@ -378,15 +304,3 @@ def test_price_alert_keeps_rules_and_adds_price_basis_and_time():
     live = datetime(2026, 12, 10, 10, 3, tzinfo=KST)
     [(_, text)] = alerts.evaluate([row], {"005930": {"exit": 69000}}, {"005930": 69500}, 2, {"005930": live})
     assert "근거: 직접 설정" in text and "시세 시각: 12/10 10:03" in text
-
-
-def test_candidates_from_krx_flow_scan_show_flow_basis(tmp_path, monkeypatch):
-    engine = Engine(tmp_path / "p.db")
-    row = candidate("111111", "수급후보", 10200)
-    row["flow"] = {"buy_days5": 4, "net20": 123.4, "value_change_pct": 35.0, "score": 1.8}
-    broker = FakeBroker(engine, [row], scan={"pool": 15, "ranked": 12, "eligible": 10, "no_level": 0, "passed": 1})
-    broker.watch_data["candidate_source"] = "flow"
-    bot, *_ = make_bot(tmp_path, monkeypatch, broker)
-    text = answer(bot, "candidates")
-    assert "KRX 일별 거래대금 + 한국투자증권 외국인·기관 수급 상위 12개" in text
-    assert "수급: 외국인·기관 5일 중 4일 순매수 · 20일 +123.4억 · 거래대금 +35%" in text

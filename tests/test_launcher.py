@@ -30,7 +30,7 @@ def test_ready_links_open_login_and_headless_keeps_links(monkeypatch,capsys):
     monkeypatch.setattr(start.webbrowser,'open',lambda url,new:opened.append(url) or True)
     start.show_platform('http://127.0.0.1:8123')
     assert opened==['http://127.0.0.1:8123/login']
-    assert 'http://127.0.0.1:8123/lab/comparison' in capsys.readouterr().out
+    assert 'http://127.0.0.1:8123/allocation' in capsys.readouterr().out
     start.show_platform('https://example.com',no_browser=True)
     assert len(opened)==1 and 'https://example.com/login' in capsys.readouterr().out
 
