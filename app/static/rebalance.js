@@ -15,6 +15,8 @@
     const OPEN = new Set(["PENDING", "PARTIAL_FILLED", "PENDING_CANCEL", "PENDING_REPLACE"]);
     const PICKABLE = new Set(["planned", "unknown", "waiting_cash"]);
     let plan = null;
+    let names = {};
+    const symbolLabel = symbol => names[symbol] ? `${names[symbol]} (${symbol})` : symbol;
     let busy = false;
 
     const money = (value, currency) => value == null ? "확인 필요"
@@ -49,6 +51,9 @@
         const remove = el("button", "삭제", "outlined"); remove.type = "button";
         remove.addEventListener("click", () => { tr.remove(); updateCash(); });
         const cells = [code, pctInput, remove].map(child => { const td = el("td"); td.append(child); return td; });
+        const hint = el("small", names[symbol] || "", "rb-name"); hint.dataset.for = "symbol";
+        cells[0].append(hint);
+        code.addEventListener("input", () => { hint.textContent = names[code.value.trim().toUpperCase()] || ""; });
         tr.append(...cells);
         rows.append(tr);
         return code;
@@ -101,37 +106,44 @@
     });
 
     // ---------------------------------------------------------------- protected symbols
+    // Chosen from the account's holdings (by name); a protected symbol no longer held stays listed.
     let protectedSymbols = [];
+    let held = [];
     function renderProtected(symbols) {
-        protectedSymbols = symbols || [];
-        const list = $("rb-protected");
-        if (!protectedSymbols.length) { list.replaceChildren(el("li", "보호 종목이 없습니다.", "muted")); return; }
-        list.replaceChildren(...protectedSymbols.map(symbol => {
-            const li = el("li"); li.append(el("span", symbol));
-            const remove = el("button", "삭제", "outlined"); remove.type = "button";
-            remove.setAttribute("aria-label", `${symbol} 보호 해제`);
-            remove.addEventListener("click", () => saveProtected(protectedSymbols.filter(s => s !== symbol),
-                `${symbol} 보호를 해제했습니다. 계획을 새로 만드세요.`));
-            li.append(remove);
-            return li;
+        if (symbols) protectedSymbols = symbols;
+        const box = $("rb-protected");
+        const choices = [...held];
+        for (const symbol of protectedSymbols) {
+            if (!choices.some(h => h.symbol === symbol)) choices.push({symbol, name: names[symbol] || symbol, gone: true});
+        }
+        if (!choices.length) { box.replaceChildren(el("p", "보유 종목을 불러오지 못했습니다. 아래 버튼으로 다시 불러오세요.", "muted")); return; }
+        box.replaceChildren(...choices.map(h => {
+            const label = el("label"); const check = el("input");
+            check.type = "checkbox"; check.name = "protected"; check.value = h.symbol;
+            check.checked = protectedSymbols.includes(h.symbol);
+            check.addEventListener("change", () => saveProtected());
+            label.append(check, `${h.name} (${h.symbol})${h.gone ? " · 보유 안 함" : ""}`);
+            return label;
         }));
     }
-    async function saveProtected(symbols, done) {
+    async function loadHeld(quiet = true) {
+        try {
+            held = (await call("/api/rebalance/holdings")).holdings;
+            for (const h of held) names[h.symbol] = h.name;
+            if (!quiet) say("보유 종목을 불러왔습니다.");
+        } catch (error) { if (!quiet) say(error.message); }
+        renderProtected();
+    }
+    async function saveProtected() {
+        const symbols = [...$("rb-protected").querySelectorAll("input[name=protected]:checked")].map(b => b.value);
         try {
             const saved = await call("/api/rebalance/protected", "PUT", {symbols});
-            renderProtected(saved.protected);
-            say(done);
+            protectedSymbols = saved.protected;
+            say(`보호 종목을 저장했습니다${symbols.length ? ": " + symbols.map(symbolLabel).join(", ") : " (없음)"}. 계획을 새로 만드세요.`);
             load(true);
-        } catch (error) { say(error.message); }
+        } catch (error) { say(error.message); renderProtected(); }
     }
-    $("rb-protected-form").addEventListener("submit", event => {
-        event.preventDefault();
-        const input = event.target.elements.symbol;
-        const symbol = input.value.trim().toUpperCase();
-        if (!symbol) return;
-        input.value = "";
-        saveProtected([...protectedSymbols, symbol], `${symbol}을(를) 보호 종목에 넣었습니다. 계획을 새로 만드세요.`);
-    });
+    $("rb-protected-load").addEventListener("click", () => loadHeld(false));
 
     // ---------------------------------------------------------------- plan view
     function renderPlan(next) {
@@ -318,7 +330,7 @@
         $("rb-auto-mandate").hidden = !m;
         if (m) {
             $("rb-auto-mandate").replaceChildren(el("h3", auto.active ? "현재 위임" : "지난 위임 (무효)"),
-                el("p", `허용 종목 ${m.allowlist.join(", ")} · 1회 ${money(m.per_run_krw, "KRW")} · 하루 ${money(m.daily_krw, "KRW")}`
+                el("p", `허용 종목 ${m.allowlist.map(symbolLabel).join(", ")} · 1회 ${money(m.per_run_krw, "KRW")} · 하루 ${money(m.daily_krw, "KRW")}`
                     + ` · 최소 현금 ${money(m.min_cash_krw, "KRW")}, ${money(m.min_cash_usd, "USD")}`),
                 el("p", `${new Date(m.created_at).toLocaleString("ko-KR", {timeZone: "Asia/Seoul"})} 위임 · `
                     + `${new Date(m.expires_at).toLocaleString("ko-KR", {timeZone: "Asia/Seoul"})} 만료`
@@ -330,7 +342,7 @@
         allow.replaceChildren(...Object.keys(settings.targets).map(symbol => {
             const label = el("label"); const box = el("input");
             box.type = "checkbox"; box.name = "allow"; box.value = symbol; box.checked = checked.has(symbol);
-            label.append(box, symbol); return label;
+            label.append(box, symbolLabel(symbol)); return label;
         }));
         if (!Object.keys(settings.targets).length) allow.append(el("p", "목표 비중을 먼저 저장하세요.", "muted"));
         $("rb-auto-runs").replaceChildren(...auto.runs.map(r => {
@@ -416,6 +428,7 @@
             server.dataset.on = state.server_enabled;
             account.textContent = state.account_enabled ? "계정 승인 모드 켜짐" : "계정 승인 모드 꺼짐 (실시간 판단 화면에서 설정)";
             account.dataset.on = state.account_enabled;
+            names = {...names, ...state.names};
             if (!quiet) fillSettings(state.settings);
             renderProtected(state.settings.protected);
             renderPlan(state.plan);
@@ -423,6 +436,6 @@
             renderAuto(state.auto, state.settings);
         } catch (error) { say(error.message); }
     }
-    load();
+    load().then(() => loadHeld());
     document.addEventListener("rebalance:reload", () => load());   // strategy link rewrote the targets
 })();

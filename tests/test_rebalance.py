@@ -72,6 +72,10 @@ class FakeBroker:
                 out.append({"symbol": symbol, "currency": currency, "lastPrice": self.price_of(symbol),
                             "timestamp": stamp})
             return out
+        if path == "/api/v1/stocks":
+            self.stock_reads = getattr(self, "stock_reads", 0) + 1
+            stock_names = {"MSFT": "마이크로소프트", "360750": "TIGER 미국S&P500"}
+            return [{"symbol": s, "name": stock_names[s]} for s in params["symbols"].split(",") if s in stock_names]
         if path == "/api/v1/sellable-quantity":
             return {"sellableQuantity": next(i["quantity"] for i in self.items if i["symbol"] == params["symbol"])}
         if path == "/api/v1/market-calendar/US":
@@ -548,3 +552,30 @@ def test_protected_symbols_are_never_traded_and_survive_target_saves(engine):
     assert after["005930"]["quantity"] == "60" and after["005930"]["target_pct"] is None
     with pytest.raises(ValueError):
         rb.ProtectedInput(symbols=["bad symbol!"])
+
+
+def test_names_come_from_holdings_and_toss_stock_info(engine):
+    broker = FakeBroker()
+    plan_for(broker, engine)
+    assert rb.known_names(engine)["005930"] == "삼성전자"
+    names = asyncio.run(rb.names_for(broker, engine, {"005930", "MSFT", "360750", "ZZZZ"}, inline))
+    assert names == {"005930": "삼성전자", "MSFT": "마이크로소프트", "360750": "TIGER 미국S&P500"}
+    reads = broker.stock_reads
+    # Remembered: a second call does not ask Toss again for the known ones.
+    asyncio.run(rb.names_for(broker, engine, {"MSFT"}, inline))
+    assert broker.stock_reads == reads
+    # A target that is not held gets its remembered name in the plan.
+    rb.save_settings(engine, rb.RebalanceSettings(targets={"005930": 70, "MSFT": 5}))
+    plan = plan_for(FakeBroker(prices={"MSFT": "410"}), engine)
+    assert by_symbol(plan["positions"])["MSFT"]["name"] == "마이크로소프트"
+    held = asyncio.run(rb.held_symbols(FakeBroker(), engine, inline))
+    assert {"symbol": "000660", "name": "SK하이닉스"} in held
+
+
+def test_name_lookup_failure_falls_back_to_codes(engine):
+    class Broken(FakeBroker):
+        async def read(self, path, **kw):
+            if path == "/api/v1/stocks":
+                raise RuntimeError("toss down")
+            return await super().read(path, **kw)
+    assert asyncio.run(rb.names_for(Broken(), engine, {"MSFT"}, inline)) == {}

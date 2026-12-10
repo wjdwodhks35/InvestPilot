@@ -316,9 +316,21 @@ async def rebalance_state(request: Request):
     now = datetime.now(timezone.utc)
     pending = [dict(plan_id=p["id"], **rebalance.view({**p, "orders": [o]})["orders"][0])
                for p, o in rebalance.unresolved_orders(plans, key)]
+    symbols = {*settings.targets, *settings.protected, *((mandate or {}).get("allowlist") or [])}
+    names = await rebalance.names_for(broker, engine, symbols, asyncio.to_thread)
     return {"settings": settings.model_dump(), "server_enabled": real_orders.server_enabled(),
             "account_enabled": order_settings["enabled"], "plan": rebalance.view(plans[0] if plans else None),
-            "unresolved": pending, "auto": rebalance_auto.status(mandate, runs, settings, key, now)}
+            "unresolved": pending, "auto": rebalance_auto.status(mandate, runs, settings, key, now), "names": names}
+
+
+@app.get("/api/rebalance/holdings")
+async def rebalance_holdings(request: Request):
+    """Held symbols with names, to choose protected symbols. Read-only."""
+    broker = broker_accounts.get(request_user(request))["broker"]
+    try:
+        return {"holdings": await rebalance.held_symbols(broker, engine, asyncio.to_thread)}
+    except Exception:
+        raise HTTPException(409, "토스 계좌의 보유 종목을 불러오지 못했습니다. 토스 연결을 확인하세요.") from None
 
 
 @app.put("/api/rebalance/settings")

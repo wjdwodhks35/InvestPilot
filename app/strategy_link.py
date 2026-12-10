@@ -145,6 +145,8 @@ async def check(engine, now, run, notify=None, force=False):
     state["crash"]["pending"] = False   # the link only rewrites targets; trading waits for approval
     state["checked_at"] = now.isoformat()
     state["error"] = None
+    if state["signal"].get("names"):
+        await run(rebalance.remember_names, engine, state["signal"]["names"])
     targets = sleeve_targets(current_weights(state), state["sleeve_pct"])
     # Compare with what the account really targets now: someone may have changed it meanwhile.
     current, _ = await run(rebalance.load, engine)

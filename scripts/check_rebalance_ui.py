@@ -142,17 +142,20 @@ def main():
                             page.locator("#rb-auto-title").scroll_into_view_if_needed()
                             page.screenshot(path=str(artifacts / f"rebalance-auto-{label}.png"), full_page=True)
                         page.screenshot(path=str(artifacts / f"rebalance-result-{label}.png"), full_page=True)
-                        # Protected symbols: add one, the plan leaves it alone, then remove it.
-                        page.locator("#rb-protected-form [name=symbol]").fill("005930")
-                        page.locator("#rb-protected-form button[type=submit]").click()
-                        page.wait_for_function("document.querySelector('#rb-protected').textContent.includes('005930')")
+                        # Names instead of codes: allowlist and target rows.
+                        assert "삼성전자 (005930)" in page.locator("#rb-auto-allow").inner_text()
+                        assert "삼성전자" in page.locator("#rb-target-rows").inner_text()
+                        # Protected symbols: tick a holding by name, the plan leaves it alone, then untick it.
+                        page.wait_for_function("document.querySelector('#rb-protected').textContent.includes('삼성전자 (005930)')")
+                        page.locator("#rb-protected").get_by_label("삼성전자 (005930)", exact=True).check()
+                        page.wait_for_function("document.querySelector('#rb-message').textContent.includes('보호 종목을 저장')")
                         page.locator("#rb-plan").click()
                         page.wait_for_function("document.querySelector('#rb-positions').textContent.includes('보호 종목')")
                         assert "삼성전자 매도" not in page.locator("#rb-orders").inner_text()
                         page.locator("#rb-protected-title").scroll_into_view_if_needed()
                         page.screenshot(path=str(artifacts / f"rebalance-protected-{label}.png"))
-                        page.get_by_role("button", name="005930 보호 해제").click()
-                        page.wait_for_function("document.querySelector('#rb-protected').textContent.includes('없습니다')")
+                        page.locator("#rb-protected").get_by_label("삼성전자 (005930)", exact=True).uncheck()
+                        page.wait_for_function("document.querySelector('#rb-message').textContent.includes('(없음)')")
                         overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
                         assert overflow <= 1, f"{label} horizontal overflow {overflow}px"
                         assert not errors, errors
