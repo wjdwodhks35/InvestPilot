@@ -37,7 +37,7 @@ let tgBusy=false,tgPoll=null,tgPollUntil=0;
 async function tgApi(method='GET',path='',data){const response=await fetch('/api/settings/telegram'+path,{method,headers:{'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined,cache:'no-store'});if(response.status===401){location.href='/login';throw Error('로그인이 필요합니다.')}const result=await response.json();if(!response.ok){const error=Error(typeof result.detail==='string'?result.detail:'텔레그램 설정을 처리하지 못했습니다.');error.status=response.status;throw error;}return result;}
 function tgShow(s){
  el('telegram').hidden=false;
- const source=s.source==='saved'?'연결됨'+(s.chat_label?' · '+s.chat_label+' 채팅':''):s.source==='environment'?'서버 환경변수로 연결됨':'연결 안 됨';
+ const source=s.source==='saved'?'연결됨'+(s.chat_label?' · '+s.chat_label+' 채팅':''):s.source==='environment'?'서버 환경변수로 연결됨':s.token_saved?'토큰 저장됨':'연결 안 됨';
  const bot=s.bot_username?' · 봇 @'+s.bot_username:'';
  const wait=s.waiting_for_message?' · 봇 메시지 대기 중':'';
  const storage=s.storage_error||(!s.storage_ready?'암호화 키 미설정: 화면에서 저장할 수 없습니다. 환경변수 방식은 사용할 수 있습니다.':'');
@@ -48,8 +48,11 @@ function tgShow(s){
  el('tg-disconnect').disabled=tgBusy||!s.token_saved;
  el('tg-detect').hidden=!s.waiting_for_message;el('tg-detect').disabled=tgBusy;
  el('tg-wait').hidden=!s.waiting_for_message;
- if(s.bot_link)el('tg-bot-link').href=s.bot_link;
- el('tg-bot-link').textContent=s.bot_username?'@'+s.bot_username+' 열기':'봇 열기';
+ const shortcut=el('tg-bot-shortcut'),link=el('tg-bot-link');
+ shortcut.hidden=!s.bot_link;
+ if(s.bot_link)link.href=s.bot_link;
+ else link.removeAttribute('href');
+ link.textContent=s.bot_username?'내 봇 열기 (@'+s.bot_username+')':'내 봇 열기';
  if(s.waiting_for_message&&!tgPoll)tgStartPolling();
  if(!s.waiting_for_message)tgStopPolling();
 }
