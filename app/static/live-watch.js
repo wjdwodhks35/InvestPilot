@@ -20,6 +20,8 @@ const errorBox = document.getElementById("watch-error");
 const refreshButton = document.getElementById("watch-refresh");
 const levels = ["발", "무릎", "허리", "어깨", "머리"];
 const labels = {buy: "매수 검토", reduce: "비중 축소 검토", hold: "보유 관찰", wait: "관망", unavailable: "판단 보류"};
+const assessmentLabels = {risk: "위험", caution: "주의", neutral: "중립", favorable: "추세 양호", unavailable: "판단 보류"};
+const assessmentSummary = document.getElementById("holding-assessment-summary");
 const time = new Intl.DateTimeFormat("ko-KR", {
     timeZone: "Asia/Seoul", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
 });
@@ -86,6 +88,11 @@ function makeCard(item) {
     form.hidden = !item.stream_supported;
     field("name").textContent = item.name;
     field("symbol").textContent = item.symbol;
+    const card = {node, field};
+    const context = field("holding-context");
+    context.addEventListener("toggle", () => {
+        if (context.open && !context.hidden) loadHoldingContext(card, item.symbol);
+    });
     form.elements.entry.value = item.rule.entry ?? "";
     form.elements.exit.value = item.rule.exit ?? "";
     field("sell-apply").addEventListener("click", () => {
@@ -118,7 +125,83 @@ function makeCard(item) {
             button.disabled = false;
         }
     });
-    return {node, field};
+    return card;
+}
+
+function renderHoldingContext(field, {sector, filings}) {
+    const windows = sector.windows ?? [];
+    const allBelow = windows.length && windows.every(row => row.excess < 0);
+    const allAbove = windows.length && windows.every(row => row.excess > 0);
+    const trend = allBelow ? "업종 표본 대비 약세" : allAbove ? "업종 표본 대비 강세" : "기간별 성과 혼조";
+    field("sector-note").textContent = [sector.name, sector.reason || trend].filter(Boolean).join(" · ");
+    field("sector-table").hidden = !windows.length;
+    field("sector-rows").replaceChildren(...windows.map(row => {
+        const tr = document.createElement("tr");
+        const heading = document.createElement("th");
+        heading.scope = "row";
+        heading.textContent = `${row.sessions}거래일`;
+        tr.append(heading);
+        for (const value of [percent(row.stock), percent(row.industry), percent(row.excess).replace("%", "%p")]) {
+            const cell = document.createElement("td");
+            cell.textContent = value;
+            tr.append(cell);
+        }
+        return tr;
+    }));
+    field("sector-basis").textContent = windows.length
+        ? `${sector.as_of} 종가 기준 · KRX KIND 업종 분류 · 토스 수정주가 · 시총 상위 표본 동일가중 (${sector.peers.length}종목: ${sector.peers.map(peer => peer.name).join(", ")})`
+        : "";
+
+    const records = filings.items ?? [];
+    field("filing-note").textContent = filings.reason || (records.length
+        ? `KRX KIND · 최신 ${records.length}건 · ${time.format(new Date(filings.checked_at))} 조회`
+        : `KRX KIND · 최근 30일 조회 결과 없음 · ${time.format(new Date(filings.checked_at))} 조회`);
+    field("filing-list").replaceChildren(...records.map(record => {
+        const li = document.createElement("li");
+        const link = document.createElement("a");
+        link.href = record.url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = record.title;
+        const date = document.createElement("small");
+        date.textContent = time.format(new Date(record.published_at));
+        li.append(link, date);
+        return li;
+    }));
+}
+
+async function loadHoldingContext(card, symbol) {
+    if (card.contextLoading || Date.now() - (card.contextCheckedAt ?? 0) < 300000) return;
+    const {field} = card;
+    card.contextLoading = true;
+    field("context-status").textContent = "업종 비교와 공시를 조회하고 있습니다.";
+    field("context-results").hidden = true;
+    try {
+        const response = await fetch(`/api/live-watch/holdings/${encodeURIComponent(symbol)}/context`, {
+            cache: "no-store", signal: AbortSignal.timeout(27000),
+        });
+        if (!response.ok) {
+            throw Error(response.status === 409 ? "보유종목을 갱신한 뒤 다시 열어주세요." : "업종·공시를 조회하지 못했습니다.");
+        }
+        const result = await response.json();
+        renderHoldingContext(field, result);
+        if (result.sector.windows || result.filings.items) card.contextCheckedAt = Date.now();
+        field("context-results").hidden = false;
+        field("context-status").textContent = "";
+    } catch (error) {
+        field("context-status").textContent = error.name === "TimeoutError"
+            ? "업종·공시 조회가 지연됐습니다. 잠시 후 다시 열어주세요." : error.message;
+    } finally {
+        card.contextLoading = false;
+    }
+}
+
+function renderAssessment(field, assessment) {
+    field("holding-assessment").hidden = !assessment;
+    if (!assessment) return;
+    field("assessment-status").textContent = assessmentLabels[assessment.status];
+    field("holding-assessment").dataset.status = assessment.status;
+    field("assessment-reason").textContent = assessment.reason;
 }
 
 function render(item) {
@@ -135,6 +218,8 @@ function render(item) {
         ? `${item.fresh ? "실시간 체결" : "조회 시세"} · ${time.format(new Date(item.at))}`
         : item.price == null ? "시세 대기" : "계좌 조회 가격";
     field("account").hidden = item.group !== "holding";
+    field("holding-context").hidden = item.group !== "holding";
+    renderAssessment(field, item.holding_assessment);
     field("pnl").textContent = item.average == null ? "평단 확인 필요"
         : `${percent(item.return_pct)} · 평단 ${formatPrice(item.average, item.currency)} · ${item.quantity}주`;
     const level = item.level;
@@ -236,10 +321,11 @@ function renderSellReview(items, holdingsAt, hasHoldingError) {
     else setSellNote(`축소 기준에 도달한 보유종목 ${signals.length}개`);
 }
 
-function renderPage({connection, items, errors, at, holdings_at: holdingsAt, real_orders: realOrders}) {
+function renderPage({connection, items, errors, at, holdings_at: holdingsAt, alerts, real_orders: realOrders}) {
     window.renderRealOrders?.(realOrders, () => requestMarket("GET"));
-    const message = connection.connected ? "토스 실시간 연결됨"
-        : connection.stream_enabled && connection.configured ? "토스 실시간 연결 대기 중" : "토스 실시간 시세 설정 필요";
+    const message = (connection.connected ? "토스 실시간 연결됨"
+        : connection.stream_enabled && connection.configured ? "토스 실시간 연결 대기 중" : "토스 실시간 시세 설정 필요")
+        + (alerts?.telegram ? ` · 텔레그램 알림 켜짐(기준가 ${alerts.near_percent}% 이내)` : "");
     if (status.textContent !== message) status.textContent = message;
     const errorsText = Object.values(errors).join(" ");
     if (errorBox.textContent !== errorsText) errorBox.textContent = errorsText;
@@ -250,6 +336,11 @@ function renderPage({connection, items, errors, at, holdings_at: holdingsAt, rea
         symbols.add(item.symbol);
         byGroup[displayGroup(item)].push(item);
     }
+    const flagged = byGroup.holding.filter(item => ["risk", "caution"].includes(item.holding_assessment?.status));
+    const risks = flagged.filter(item => item.holding_assessment.status === "risk").length;
+    assessmentSummary.hidden = flagged.length === 0;
+    assessmentSummary.textContent = [risks && `위험 ${risks}종목`, flagged.length - risks && `주의 ${flagged.length - risks}종목`]
+        .filter(Boolean).join(" · ");
     for (const [symbol, {node}] of cards) {
         if (!symbols.has(symbol)) {
             node.remove();
@@ -300,11 +391,15 @@ async function requestMarket(method) {
         renderSellReview([], null, true);
         setSellNote("시세를 다시 확인할 때까지 매도 검토를 보류합니다.");
         setBuyNote("시세를 다시 확인할 때까지 매수 신호를 보류합니다.");
+        assessmentSummary.hidden = true;
         groups.candidate.prepend(...groups.buy.children);
         observation.hidden = groups.candidate.childElementCount === 0;
         for (const card of cards.values()) {
             card.key = undefined;
             const {field} = card;
+            if (!field("holding-assessment").hidden) {
+                renderAssessment(field, {status: "unavailable", reason: "시세 상태를 다시 확인할 때까지 판단을 보류합니다."});
+            }
             field("action").textContent = labels.unavailable;
             field("action").dataset.action = "unavailable";
             field("reason").textContent = "시세 상태를 다시 확인할 때까지 판단을 보류합니다.";

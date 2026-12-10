@@ -17,13 +17,16 @@ from app.experiments.ai_paper import Wallet, OllamaExperiment, Snapshot
 
 from app.settings import SettingsStore, apply_config, create_settings_router, BrokerAccounts, request_user, connection_error
 from app.broker import TossBroker
+from app.holding_context import HoldingContext
 from app.integrations import NewsService, analyze, news_id
 from app.collection import Collector
 from app.market_calendar import market_events
 from app.live_watch import WatchRule, save_rule
+from app.alerts import AlertMonitor
+from app.dashboard_signals import MOVE_PERCENT, dashboard_signals
+from app.watch_market import WATCH_REFRESH_SECONDS, holding_assessment, refresh_watch, timestamp
 from app import real_orders
 import httpx
-from app.watch_market import WATCH_REFRESH_SECONDS, refresh_watch
 
 @asynccontextmanager
 async def lifespan(app):
@@ -36,7 +39,7 @@ async def lifespan(app):
 
 @asynccontextmanager
 async def web_lifespan(app):
-    tasks=[asyncio.create_task(ai_experiment.loop(ai_snapshot))]
+    tasks=[asyncio.create_task(ai_experiment.loop(ai_snapshot)),asyncio.create_task(alert_monitor.loop())]
     if collector.enabled: tasks.append(asyncio.create_task(collector.loop()))
     elif news_service.feeds: tasks.append(asyncio.create_task(news_service.loop()))
     try:
@@ -58,6 +61,7 @@ app = FastAPI(title='InvestPilot', version='0.2.0', lifespan=lifespan)
 app.include_router(experiments_router)
 engine = Engine(os.environ.get('INVESTPILOT_DB','data/investpilot.db'))
 news_service = NewsService(engine)
+holding_context = HoldingContext()
 collector = Collector(news_service=news_service)
 broker = TossBroker(engine)
 settings_store=SettingsStore()
@@ -69,6 +73,7 @@ except ValueError:
     apply_config(broker,{})
 
 broker_accounts=BrokerAccounts(settings_store,broker)
+alert_monitor=AlertMonitor(broker_accounts)
 async def restart_broker(config):
     await broker_accounts.restart('owner',config)
 
@@ -233,30 +238,75 @@ async def live_watch_status(request: Request):
     now = datetime.now(timezone.utc)
     # Polled every few seconds: a remote DB round trip must not block the event loop (and /health).
     items = await asyncio.to_thread(live_broker.live_watch.snapshot, engine, live_broker.connected, now, universe)
+    holdings_current = watch_holdings_current(data, now)
     for row in items:
-        if row["group"] == "holding" and (
-            "holdings" in data["errors"] or not data["holdings_at"]
-            or (now - datetime.fromisoformat(data["holdings_at"])).total_seconds() > 600
-        ):
+        if row["group"] != "holding":
+            continue
+        if not holdings_current:
             row["signal"] = {"action": "unavailable", "reason": "보유내역을 다시 조회하세요."}
+        row["holding_assessment"] = holding_assessment(row, now, holdings_current=holdings_current)
     records = await asyncio.to_thread(real_orders.propose, engine, items, now)
     settings, _ = await asyncio.to_thread(real_orders.load, engine)
     orders = {"server_enabled": real_orders.server_enabled(), "settings": settings, "items": records[:30]}
-    return {**data, "connection": live_broker.status(), "items": items, "real_orders": orders}
+    return {**data, "connection": live_broker.status(), "items": items, "alerts": alert_monitor.status(),
+            "real_orders": orders}
+
+
+def watch_holdings_current(data, now):
+    at = timestamp(data["holdings_at"])
+    return "holdings" not in data["errors"] and at is not None and -60 <= (now - at).total_seconds() <= 600
+
+
+@app.get("/api/live-watch/holdings/{symbol}/context")
+async def live_watch_holding_context(symbol: str, request: Request):
+    broker = broker_accounts.get(request_user(request))["broker"]
+    now = datetime.now(timezone.utc)
+    data = broker.watch_data
+    if not watch_holdings_current(data, now):
+        raise HTTPException(409, "보유내역을 다시 조회하세요.")
+    holding = next((row for row in data["items"] if row["group"] == "holding" and row["symbol"] == symbol), None)
+    if holding is None:
+        raise HTTPException(404, "현재 보유 종목을 선택하세요.")
+    return await holding_context.describe(broker, holding, now)
+
+
+async def refresh_watch_if_due(account):
+    broker = account["broker"]
+    async with account["lock"]:
+        now = datetime.now(timezone.utc)
+        previous = timestamp(broker.watch_data["at"])
+        if not previous or (now - previous).total_seconds() >= WATCH_REFRESH_SECONDS:
+            await refresh_watch(broker, now)
+            account["holdings_retrieved_at"] = broker.watch_holdings_at
+
+
+@app.api_route("/api/dashboard/holding-signals", methods=["GET", "POST"])
+async def dashboard_holding_signals(request: Request):
+    account = broker_accounts.get(request_user(request))
+    broker = account["broker"]
+    configured = broker.status()["configured"]
+    if configured and request.method == "POST":
+        await refresh_watch_if_due(account)
+    now = datetime.now(timezone.utc)
+    data = broker.watch_data
+    current = configured and watch_holdings_current(data, now)
+    holdings = [row for row in data["items"] if row["group"] == "holding"] if current else []
+    rows = await asyncio.to_thread(broker.live_watch.snapshot, broker.engine, broker.connected, now, holdings) if holdings else []
+    at = timestamp(data["at"])
+    return {
+        **dashboard_signals(rows, broker.watch_candles, now, alert_monitor.near_percent),
+        "configured": configured, "holdings_current": current, "holdings_count": len(holdings),
+        "refresh_due": configured and (not at or (now - at).total_seconds() >= WATCH_REFRESH_SECONDS),
+        "at": data["at"], "move_percent": MOVE_PERCENT, "near_percent": alert_monitor.near_percent,
+    }
 
 
 @app.post("/api/live-watch/refresh")
 async def refresh_live_watch(request: Request):
     account = broker_accounts.get(request_user(request))
-    live_broker = account["broker"]
-    if not live_broker.status()["configured"]:
+    if not account["broker"].status()["configured"]:
         raise HTTPException(409, "설정에서 토스 API 연결을 먼저 확인하세요.")
-    async with account["lock"]:
-        now = datetime.now(timezone.utc)
-        previous = live_broker.watch_data["at"]
-        if not previous or (now - datetime.fromisoformat(previous)).total_seconds() >= WATCH_REFRESH_SECONDS:
-            await refresh_watch(live_broker, now)
-            account["holdings_retrieved_at"] = live_broker.watch_holdings_at
+    await refresh_watch_if_due(account)
     return await live_watch_status(request)
 
 

@@ -3,12 +3,13 @@ import json
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.broker import PAPER_SYMBOLS, TossBroker
 from app.engine import Engine
 from app.live_watch import KST, LiveWatch, WatchRule, save_rule
-from app.watch_market import refresh_watch
+from app.watch_market import holding_assessment, refresh_watch
 
 START = datetime(2026, 12, 8, 9, 0, tzinfo=KST)
 SYMBOL = "103590"
@@ -168,6 +169,48 @@ def test_feature_routes_use_current_scoped_universe(tmp_path, monkeypatch):
         assert len(items) == 1
         assert items[0]["rule"]["entry"] == 63800
         assert items[0]["signal"]["action"] == "unavailable"
+        assert "holding_assessment" not in items[0]
+        broker.watch_data["items"] = [{**ROW, "group": "holding"}]
+        holding = client.get("/api/live-watch").json()["items"][0]
+        assert holding["holding_assessment"]["status"] == "unavailable"
+        assert "보유내역" in holding["holding_assessment"]["reason"]
+
+
+@pytest.mark.parametrize("price,distance,trend,exit_price,action,expected", [
+    (105, 5, 4, None, "wait", "favorable"),
+    (95, -5, -4, None, "wait", "risk"),
+    (85, -15, 4, None, "wait", "risk"),
+    (105, 5, -4, None, "wait", "neutral"),
+    (110, 10, 4, None, "wait", "caution"),
+    (102, 2, 4, 100, "wait", "caution"),
+    (100, 0, 4, 100, "wait", "caution"),
+    (105, 5, 4, 100, "reduce", "risk"),
+    (105, 5, None, None, "wait", "unavailable"),
+])
+def test_holding_assessment(price, distance, trend, exit_price, action, expected):
+    row = {
+        "currency": "USD", "price": price, "at": START.isoformat(),
+        "rule": {"exit": exit_price}, "signal": {"action": action},
+        "level": {"as_of": "2026-12-07", "sessions": 60, "low": 90,
+                  "ma20": 100, "distance20": distance, "return20": trend},
+    }
+    assert holding_assessment(row, START, holdings_current=True)["status"] == expected
+    assert holding_assessment(row, START, holdings_current=False)["status"] == "unavailable"
+
+
+def test_holding_assessment_rejects_snapshot_price_and_old_quotes():
+    row = {
+        "currency": "KRW", "price": 105, "at": None,
+        "rule": {"exit": None}, "signal": {"action": "wait"},
+        "level": {"as_of": "2026-12-07", "sessions": 60, "low": 90,
+                  "ma20": 100, "distance20": 5, "return20": 4},
+    }
+    assert holding_assessment(row, START, holdings_current=True)["status"] == "unavailable"
+    row["at"] = (START - timedelta(days=2)).isoformat()
+    assert holding_assessment(row, START, holdings_current=True)["status"] == "unavailable"
+    row["at"] = START.isoformat()
+    row["level"]["as_of"] = "2026-11-26"
+    assert holding_assessment(row, START, holdings_current=True)["status"] == "unavailable"
 
 
 def test_snapshot_batches_rules_and_handles_empty_universe(tmp_path, monkeypatch):
@@ -205,12 +248,13 @@ def test_sell_review_price_uses_ma20_then_recent_low():
     from app.watch_market import sell_review_price
 
     now = datetime(2026, 12, 9, 2, 0, tzinfo=tz.utc)
-    level = {"as_of": "2026-12-08", "sessions": 60, "low": 50000.0, "high": 80000.0, "ma20": 65432.7}
+    level = {"as_of": "2026-12-08", "sessions": 60, "low": 50000.0, "high": 80000.0, "ma20": 65432.7, "close": 70000}
     above = sell_review_price({"price": 70000.0, "level": level}, now)
     assert above == {"price": 65432, "basis": "20일선 이탈 확인", "as_of": "2026-12-08"}
-    below = sell_review_price({"price": 60000.0, "level": level}, now)
+    assert sell_review_price({"price": 60000.0, "level": level}, now) == above
+    below = sell_review_price({"price": 60000.0, "level": {**level, "close": 60000}}, now)
     assert below["price"] == 50000 and "60거래일 저점" in below["basis"]
-    assert sell_review_price({"price": 49000.0, "level": level}, now) is None
+    assert sell_review_price({"price": 49000.0, "level": {**level, "close": 60000}}, now) == below
     assert sell_review_price({"price": 70000.0, "level": None}, now) is None
     stale = {**level, "as_of": "2026-11-20"}
     assert sell_review_price({"price": 70000.0, "level": stale}, now) is None
@@ -218,7 +262,7 @@ def test_sell_review_price_uses_ma20_then_recent_low():
     assert sell_review_price({"price": 70000.0, "level": no_average}, now)["price"] == 50000
 
 
-def test_sell_target_price_uses_recent_high_above_price():
+def test_sell_target_price_keeps_recent_high_when_near_or_crossed():
     from datetime import timezone as tz
     from app.watch_market import sell_target_price
 
@@ -226,7 +270,7 @@ def test_sell_target_price_uses_recent_high_above_price():
     level = {"as_of": "2026-12-08", "sessions": 60, "low": 50000.0, "high": 80000.9, "ma20": 65432.7}
     target = sell_target_price({"price": 70000.0, "level": level}, now)
     assert target == {"price": 80000, "basis": "최근 60거래일 고점", "as_of": "2026-12-08"}
-    assert sell_target_price({"price": 79000.0, "level": level}, now) is None
-    assert sell_target_price({"price": 81000.0, "level": level}, now) is None
+    assert sell_target_price({"price": 79000.0, "level": level}, now) == target
+    assert sell_target_price({"price": 81000.0, "level": level}, now) == target
     assert sell_target_price({"price": 70000.0, "level": {**level, "as_of": "2026-11-20"}}, now) is None
     assert sell_target_price({"price": 70000.0, "level": None}, now) is None

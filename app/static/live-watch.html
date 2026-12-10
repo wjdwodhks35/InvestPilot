@@ -6,7 +6,7 @@
   <title>InvestPilot · 실시간 판단</title>
   <link rel="stylesheet" href="/static/material.css?v=monochrome">
   <link rel="stylesheet" href="/static/workspace.css?v=monochrome">
-  <link rel="stylesheet" href="/static/live-watch.css?v=monochrome">
+  <link rel="stylesheet" href="/static/live-watch.css?v=holding-context">
 </head>
 <body>
 <main>
@@ -76,10 +76,12 @@
   <section id="watch-holding-panel" class="watch-panel" aria-labelledby="holdings-title" hidden>
     <h2 id="holdings-title">내 토스 보유종목</h2>
     <p id="holding-note">연결된 토스 계좌에서 가져옵니다.</p>
+    <p id="holding-assessment-summary" hidden></p>
     <div id="holding-slot"><div id="watch-holdings" class="watch-grid"></div></div>
   </section>
   <details class="quiet-details watch-help">
     <summary>판단 기준</summary>
+    <p>보유 상태는 시세, 20일선, 최근 20거래일 수익률과 저장한 매도 검토 기준가를 사용합니다. 장중 이탈이 확인되거나 단기 추세가 약하면 위험, 기준가에 가깝거나 20일선에서 멀어지면 주의, 20일선과 20거래일 수익률이 함께 양호하면 추세 양호로 표시합니다. 기업 실적과 계좌 내 비중은 이 평가에 포함되지 않습니다.</p>
     <p>매수 신호는 후보의 5분봉 종가가 설정한 매수 확인 가격을 상향 돌파할 때 표시됩니다. 매도 검토는 토스 보유종목의 5분봉 종가가 설정한 매도 검토 기준가 이하일 때 표시됩니다.</p>
     <p>매수 후보의 기술적 위치는 최근 최대 60거래일의 저점~고점을 다섯 구간으로 나눈 값입니다. 낮은 순서대로 발·무릎·허리·어깨·머리로 표시합니다.</p>
     <p>한국 시간 평일 09:00~15:30의 체결을 관찰합니다. 연결 시작·재연결 직후의 부분 봉은 제외합니다. 기준은 직접 설정합니다. 국내 숫자 6자리 종목은 실시간 판단을 제공하고, 그 외 종목은 조회 현재가와 일봉을 표시합니다.</p>
@@ -105,6 +107,26 @@
       <div><h2 data-field="name"></h2><small data-field="symbol"></small></div>
       <div class="watch-price"><strong data-field="price"></strong><small data-field="time"></small></div>
     </header>
+    <div data-field="holding-assessment" class="watch-assessment" hidden>
+      <strong data-field="assessment-status" class="chip"></strong>
+      <p data-field="assessment-reason"></p>
+    </div>
+    <details data-field="holding-context" class="watch-context" hidden>
+      <summary>업종 비교·최근 공시</summary>
+      <p data-field="context-status" role="status"></p>
+      <div data-field="context-results" hidden>
+        <h3>업종 비교</h3>
+        <p data-field="sector-note"></p>
+        <table data-field="sector-table" aria-label="종목과 동일 업종 비교 수익률" hidden>
+          <thead><tr><th scope="col">기간</th><th scope="col">종목</th><th scope="col">업종 표본</th><th scope="col">차이</th></tr></thead>
+          <tbody data-field="sector-rows"></tbody>
+        </table>
+        <small data-field="sector-basis"></small>
+        <h3>최근 30일 공시</h3>
+        <p data-field="filing-note"></p>
+        <ul data-field="filing-list"></ul>
+      </div>
+    </details>
     <div data-field="buy-range" class="watch-buy-range" hidden>
       <div class="watch-buy-heading">
         <h3>매수 검토 가격 범위</h3>
@@ -168,7 +190,7 @@
   </li>
 </template>
 <script src="/static/real-orders.js?v=1" defer></script>
-<script src="/static/live-watch.js?v=real-orders" defer></script>
+<script src="/static/live-watch.js?v=holding-context-real-orders" defer></script>
 <script src="/static/workspace.js?v=monochrome" defer></script>
 <script src="/static/auth.js" defer></script>
 </body>
