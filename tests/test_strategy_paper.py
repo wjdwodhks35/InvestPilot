@@ -96,9 +96,12 @@ def test_naver_parsers():
 
 class FakeNaver:
     calls = 0
+    kospi = None   # overrides the KOSPI closes (crash tests)
 
     def __init__(self, client=None):
         self.history = sector_history()
+        if FakeNaver.kospi is not None:
+            self.history["KOSPI"] = FakeNaver.kospi
 
     async def candles(self, symbol, count, before):
         FakeNaver.calls += 1
@@ -132,6 +135,7 @@ class StrategyBroker(FakeBroker):
 @pytest.fixture
 def engine(tmp_path, monkeypatch):
     monkeypatch.setattr(sp, "make_naver", FakeNaver)
+    monkeypatch.setattr(FakeNaver, "kospi", None)
     return Engine(tmp_path / "s.db")
 
 
@@ -221,3 +225,64 @@ def test_strategy_api(tmp_path, monkeypatch):
         assert all(a["performance"]["trades"] > 0 for a in accounts.values())
         assert client.put("/api/strategies/options", json={"auto": False}).json()["strategies"]["auto"] is False
     assert fake.sent == []
+
+
+# ---------------------------------------------------------------- crash rule
+
+def crash_series(drop):
+    """Flat KOSPI, then the last 5 sessions fall by `drop` in total."""
+    base = [2500.0] * 60
+    return base + [2500 * (1 + drop * (i + 1) / 5) for i in range(5)]
+
+
+def test_crash_check_escapes_and_recovers():
+    escaped, reason, numbers = st.crash_check(crash_series(-0.08), False)
+    assert escaped and "8.0%" in reason and numbers["drop_5d"] == pytest.approx(-0.08)
+    assert st.crash_check(crash_series(-0.06), False)[0] is False
+    still = crash_series(-0.08) + [2350.0]             # below the 20-day average: stay out
+    assert st.crash_check(still, True)[:2] == (True, None)
+    back = crash_series(-0.08) + [2600.0]              # above the 20-day average: return
+    escaped, reason, _ = st.crash_check(back, True)
+    assert escaped is False and "20일선" in reason
+
+
+def test_escape_moves_domestic_risk_to_bonds_and_keeps_sp500():
+    weights, _ = st.balanced_sp500(sector_history())
+    out = st.escape(weights)
+    assert set(out) == {st.BOND, st.SP500}
+    assert out[st.SP500] == pytest.approx(0.5) and out[st.BOND] == pytest.approx(0.5)
+
+
+def test_crash_rule_moves_only_the_balanced_sp500_account(engine, monkeypatch):
+    sp.start(engine, sp.StrategyStart(), NOW)
+    monkeypatch.setattr(FakeNaver, "kospi", crash_series(-0.09))
+    asyncio.run(sp.run_all(broker_at(NOW), engine, NOW, inline))
+    state = sp.load(engine)
+    crash_account = state["accounts"]["balanced_sp500"]
+    assert crash_account["crash"]["escaped"] and not crash_account["crash"]["pending"]
+    assert set(crash_account["holdings"]) == {st.BOND, st.SP500}
+    assert any(h not in (st.BOND,) for h in state["accounts"]["balanced"]["holdings"])   # others untouched
+    assert crash_account["runs"][0]["reason"].startswith("코스피가 5거래일 동안")
+    # Same day: checked once only.
+    assert asyncio.run(sp.update_crash(state, NOW + timedelta(hours=1))) is False
+    # Next session KOSPI is back above its 20-day average: the loop step returns to target weights.
+    monkeypatch.setattr(FakeNaver, "kospi", crash_series(-0.09) + [2700.0])
+    tomorrow = NOW + timedelta(days=1)
+    asyncio.run(sp.crash_daily(broker_at(tomorrow), engine, tomorrow, inline))
+    account = sp.load(engine)["accounts"]["balanced_sp500"]
+    assert not account["crash"]["escaped"] and len(account["crash"]["events"]) == 2
+    assert len(account["holdings"]) > 2 and "20일선" in account["runs"][0]["reason"]
+
+
+def test_crash_switch_outside_market_hours_waits_for_the_next_session(engine, monkeypatch):
+    sp.start(engine, sp.StrategyStart(), NOW)
+    asyncio.run(sp.run_all(broker_at(NOW), engine, NOW, inline))
+    monkeypatch.setattr(FakeNaver, "kospi", crash_series(-0.09))
+    night = datetime(2026, 12, 11, 20, 0, tzinfo=KST)
+    asyncio.run(sp.crash_daily(broker_at(night), engine, night, inline))
+    account = sp.load(engine)["accounts"]["balanced_sp500"]
+    assert account["crash"]["escaped"] and account["crash"]["pending"]
+    morning = datetime(2026, 12, 14, 10, 0, tzinfo=KST)
+    asyncio.run(sp.crash_daily(broker_at(morning), engine, morning, inline))
+    account = sp.load(engine)["accounts"]["balanced_sp500"]
+    assert not account["crash"]["pending"] and set(account["holdings"]) == {st.BOND, st.SP500}
