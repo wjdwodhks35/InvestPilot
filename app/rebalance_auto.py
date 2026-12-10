@@ -279,7 +279,11 @@ async def _run(broker, engine, now, run, entry):
             entry["outcome"] = "halted"
             entry["reason"] = "결과를 모르는 주문이 있어 멈췄습니다. 주문 내역 확인(대사)이 필요합니다."
             return
-    open_orders = await rebalance.read_open_orders(broker)
+    # Open orders on symbols this run may trade stop it. Orders on symbols it leaves alone (kept
+    # untargeted holdings, protected) do not; the plan still skips any symbol with an open order.
+    open_orders = [o for o in await rebalance.read_open_orders(broker)
+                   if o.get("symbol") not in settings.protected
+                   and (not settings.keep_untargeted or o.get("symbol") in settings.targets)]
     if open_orders:
         names = ((link or {}).get("signal") or {}).get("names") or {}
         entry["outcome"] = "halted"
