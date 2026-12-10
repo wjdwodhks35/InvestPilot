@@ -32,3 +32,33 @@ loadUsers().catch(()=>{});
 let outboundIP='';
 el('check-ip').onclick=async()=>{el('check-ip').disabled=true;el('copy-ip').hidden=true;outboundIP='';el('ip-result').textContent='서버 IP 확인 중…';try{const response=await fetch('/api/settings/outbound-ip',{cache:'no-store'});if(response.status===401){location.href='/login';return;}const result=await response.json();if(!response.ok)throw Error(result.detail||'IP 확인 실패');outboundIP=result.ip;el('ip-result').textContent='현재 서버 발신 IP: '+outboundIP+' · 확인 시각: '+new Date(result.checked_at*1000).toLocaleTimeString();el('copy-ip').hidden=false;}catch(e){el('ip-result').textContent=e.message;}finally{el('check-ip').disabled=false;}};
 el('copy-ip').onclick=async()=>{try{await navigator.clipboard.writeText(outboundIP);el('ip-result').textContent='IP를 복사했습니다: '+outboundIP;}catch(e){el('ip-result').textContent='아래 IP를 직접 복사하세요: '+outboundIP;}};
+
+let tgBusy=false,tgPoll=null,tgPollUntil=0;
+async function tgApi(method='GET',path='',data){const response=await fetch('/api/settings/telegram'+path,{method,headers:{'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined,cache:'no-store'});if(response.status===401){location.href='/login';throw Error('로그인이 필요합니다.')}const result=await response.json();if(!response.ok){const error=Error(typeof result.detail==='string'?result.detail:'텔레그램 설정을 처리하지 못했습니다.');error.status=response.status;throw error;}return result;}
+function tgShow(s){
+ el('telegram').hidden=false;
+ const source=s.source==='saved'?'연결됨'+(s.chat_label?' · '+s.chat_label+' 채팅':''):s.source==='environment'?'서버 환경변수로 연결됨':'연결 안 됨';
+ const bot=s.bot_username?' · 봇 @'+s.bot_username:'';
+ const wait=s.waiting_for_message?' · 봇 메시지 대기 중':'';
+ const storage=s.storage_error||(!s.storage_ready?'암호화 키 미설정: 화면에서 저장할 수 없습니다. 환경변수 방식은 사용할 수 있습니다.':'');
+ el('tg-status').textContent='알림 '+source+bot+wait+(storage?' · '+storage:'');
+ el('tg-token').placeholder=s.token_saved?'이미 저장됨 · 새 봇으로 바꿀 때만 입력':'123456789:ABC…';
+ el('tg-save').disabled=tgBusy||!s.storage_ready;
+ el('tg-test').disabled=tgBusy||!s.enabled;
+ el('tg-disconnect').disabled=tgBusy||!s.token_saved;
+ el('tg-detect').hidden=!s.waiting_for_message;el('tg-detect').disabled=tgBusy;
+ el('tg-wait').hidden=!s.waiting_for_message;
+ if(s.bot_link)el('tg-bot-link').href=s.bot_link;
+ el('tg-bot-link').textContent=s.bot_username?'@'+s.bot_username+' 열기':'봇 열기';
+ if(s.waiting_for_message&&!tgPoll)tgStartPolling();
+ if(!s.waiting_for_message)tgStopPolling();
+}
+function tgStopPolling(){if(tgPoll){clearInterval(tgPoll);tgPoll=null;}}
+function tgStartPolling(){tgStopPolling();tgPollUntil=Date.now()+180000;el('tg-wait-note').textContent='메시지를 기다리는 중…';tgPoll=setInterval(()=>{if(Date.now()>tgPollUntil){tgStopPolling();el('tg-wait-note').textContent='자동 확인을 멈췄습니다. 메시지를 보낸 뒤 채팅 다시 찾기를 누르세요.';return;}if(!tgBusy)tgDetect(false);},3000);}
+async function tgDetect(manual){try{const s=await tgApi('POST','/detect');tgShow(s);if(s.found)el('tg-message').textContent='텔레그램 채팅을 연결했습니다. 봇이 확인 메시지를 보냈습니다.';else if(manual)el('tg-message').textContent='아직 봇이 받은 메시지가 없습니다. 봇에게 메시지를 보낸 뒤 다시 시도하세요.';}catch(e){el('tg-message').textContent=e.message;if(!manual)tgStopPolling();}}
+async function tgAction(fn){if(tgBusy)return;tgBusy=true;el('tg-form').querySelectorAll('button').forEach(b=>b.disabled=true);try{await fn();}catch(e){el('tg-message').textContent=e.message;}finally{tgBusy=false;try{tgShow(await tgApi());}catch(e){el('tg-message').textContent=e.message;}}}
+el('tg-form').onsubmit=e=>{e.preventDefault();const token=el('tg-token').value.trim();if(!token){el('tg-message').textContent='봇 토큰을 붙여넣으세요.';return;}tgAction(async()=>{try{tgShow(await tgApi('PUT','',{bot_token:token}));el('tg-message').textContent='토큰을 확인했습니다. 이제 봇에게 메시지를 한 번 보내세요.';tgStartPolling();}finally{el('tg-token').value='';}});};
+el('tg-detect').onclick=()=>tgAction(async()=>{if(!tgPoll)tgStartPolling();await tgDetect(true);});
+el('tg-test').onclick=()=>tgAction(async()=>{el('tg-message').textContent=(await tgApi('POST','/test')).message;});
+el('tg-disconnect').onclick=()=>{if(!confirm('화면에서 저장한 텔레그램 연결을 해제할까요?'))return;tgAction(async()=>{tgStopPolling();tgShow(await tgApi('DELETE'));el('tg-message').textContent='텔레그램 연결을 해제했습니다.';});};
+tgApi().then(tgShow).catch(e=>{if(e.status!==403){el('telegram').hidden=false;el('tg-message').textContent=e.message;}});

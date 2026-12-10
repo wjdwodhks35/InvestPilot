@@ -31,6 +31,7 @@ class SettingsStore:
         with self.database.db() as db:
             db.execute('CREATE TABLE IF NOT EXISTS integration_settings (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS account_integration_settings (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL)')
+            db.execute('CREATE TABLE IF NOT EXISTS app_secret_settings (name TEXT PRIMARY KEY, payload TEXT NOT NULL)')
             legacy=db.execute('SELECT payload FROM integration_settings WHERE id=1').fetchone()
             if legacy:
                 db.execute('INSERT INTO account_integration_settings VALUES(?,?) ON CONFLICT(user_id) DO NOTHING',('owner',legacy['payload']))
@@ -39,17 +40,38 @@ class SettingsStore:
     def load(self, user_id="owner"):
         with self.database.db() as db:
             row = db.execute('SELECT payload FROM account_integration_settings WHERE user_id=?',(user_id,)).fetchone()
+        return self._decrypt(row)
+
+    def save(self, value, user_id="owner"):
+        payload = self._encrypt(value)
+        with self.database.db() as db:
+            db.execute('INSERT INTO account_integration_settings(user_id,payload) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET payload=excluded.payload',(user_id,payload))
+
+    def load_secret(self, name):
+        """Server-wide encrypted settings that do not belong to one login account."""
+        with self.database.db() as db:
+            row = db.execute('SELECT payload FROM app_secret_settings WHERE name=?',(name,)).fetchone()
+        return self._decrypt(row)
+
+    def save_secret(self, name, value):
+        payload = self._encrypt(value)
+        with self.database.db() as db:
+            db.execute('INSERT INTO app_secret_settings(name,payload) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET payload=excluded.payload',(name,payload))
+
+    def delete_secret(self, name):
+        with self.database.db() as db:
+            db.execute('DELETE FROM app_secret_settings WHERE name=?',(name,))
+
+    def _decrypt(self, row):
         if not row: return None
         if not self.cipher: raise ValueError('설정 암호화 키가 필요합니다. Render 환경변수 INVESTPILOT_SETTINGS_KEY를 설정하세요.')
         try: return json.loads(self.cipher.decrypt(row['payload'].encode()))
         except (InvalidToken, ValueError, TypeError):
             raise ValueError('저장된 설정을 복호화할 수 없습니다. 기존 INVESTPILOT_SETTINGS_KEY를 확인하세요.') from None
 
-    def save(self, value, user_id="owner"):
+    def _encrypt(self, value):
         if not self.cipher: raise ValueError('설정 암호화 키가 필요합니다. Render 환경변수 INVESTPILOT_SETTINGS_KEY를 설정하세요.')
-        payload = self.cipher.encrypt(json.dumps(value).encode()).decode()
-        with self.database.db() as db:
-            db.execute('INSERT INTO account_integration_settings(user_id,payload) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET payload=excluded.payload',(user_id,payload))
+        return self.cipher.encrypt(json.dumps(value).encode()).decode()
 
 
 def apply_config(broker, config):

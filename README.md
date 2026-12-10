@@ -99,6 +99,7 @@ Copy-Item .env.example .env
 - `TOSS_CLIENT_ID`, `TOSS_CLIENT_SECRET`: 토스에서 발급한 Client Credentials입니다. 과거 예제의 APP_KEY 이름 대신 공식 스펙에 맞춘 CLIENT_ID를 사용합니다.
 - `TOSS_ACCOUNT_SEQ`: `/api/broker/accounts`에서 확인한 `account_seq`를 설정합니다. 계좌번호 원문은 해당 API에서 반환하지 않습니다.
 - `TOSS_STREAM_ENABLED=true`: 서버 시작 시 관심종목의 국내 체결 시세를 구독합니다. 기본 false.
+- 텔레그램 알림: 설정 화면의 **텔레그램 알림** 칸에 BotFather 봇 토큰을 붙여넣고 봇에게 메시지를 한 번 보내면 채팅이 자동 연결됩니다(관리자 계정, `INVESTPILOT_SETTINGS_KEY`로 암호화 저장). 화면 설정이 없으면 아래 환경변수를 사용합니다.
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`: 설정하면 장중(평일 09:00~15:30) 1분마다 관리자 계정의 토스 보유종목을 확인해 텔레그램으로 알립니다. 매도 검토 기준가(없으면 하락 시 매도 검토선)에 `ALERT_NEAR_PERCENT`(기본 2)% 이내로 다가오거나 도달할 때, 익절 참고가에 같은 거리 이내로 다가올 때 보냅니다. 같은 알림은 하루 한 번입니다. 알림은 주문을 만들지 않습니다.
 - `INVESTPILOT_KEEP_AWAKE`: Render(`RENDER_EXTERNAL_URL`이 있을 때)에서 10분마다 자기 `/health`를 호출해 무료 서버가 잠들지 않게 합니다. 기본 켜짐, `false`로 끕니다. 이미 잠든 서버는 깨우지 못하며, 무료 사용 시간(월 750시간)을 거의 다 씁니다.
 
