@@ -10,7 +10,7 @@
   const detail = box.querySelector('.auto-status-detail');
   const steps = panel.querySelector('.auto-setup-steps');
   const message = panel.querySelector('.auto-setup-message');
-  const outcomes = {sent: '주문 보냄', skipped: '건너뜀', halted: '멈춤', error: '오류'};
+  const outcomes = {sent: '주문을 보냈습니다', skipped: '주문하지 않았습니다', halted: '도중에 멈췄습니다', error: '오류가 났습니다'};
   const time = value => new Date(value).toLocaleString('ko-KR', {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'});
   const node = (tag, cls, text) => { const el = document.createElement(tag); if (cls) el.className = cls; if (text) el.textContent = text; return el; };
   const link = (href, text, external) => { const a = node('a', 'auto-setup-action', text); a.href = href; if (external) { a.target = '_blank'; a.rel = 'noopener'; } return a; };
@@ -97,9 +97,16 @@
     label.textContent = state.on ? '자동 매매 켜짐' : '자동 매매 꺼짐';
     const lines = [];
     if (state.on) {
-      lines.push(`${state.follow ? state.follow + ' 연동 · ' : ''}${state.interval_minutes}분마다 확인 · 위임 만료 ${new Date(state.expires_at).toLocaleDateString('ko-KR')}`);
+      lines.push(`${state.follow ? state.follow + ' 전략을 따라 ' : ''}${state.interval_minutes}분마다 점검합니다 · 위임 만료 ${new Date(state.expires_at).toLocaleDateString('ko-KR')}`);
       const last = state.last_run;
-      if (last) lines.push(`최근 실행 ${time(last.at)} ${outcomes[last.outcome] || last.outcome}${last.outcome !== 'sent' && last.reason ? ': ' + last.reason : ''}`);
+      // A skip reason describes the state at that run (e.g. a switch that has since been turned on),
+      // so label it as past and say when the next check is.
+      if (last) {
+        const why = last.outcome !== 'sent' && last.reason ? ` (당시 이유: ${last.reason})` : '';
+        lines.push(`지난 점검 ${time(last.at)}: ${outcomes[last.outcome] || last.outcome}${why}`);
+        const next = new Date(new Date(last.at).getTime() + state.interval_minutes * 60000);
+        lines.push(next > new Date() ? `다음 점검 ${time(next)}쯤` : '곧 다음 점검을 합니다.');
+      }
       else lines.push('아직 자동 실행 기록이 없습니다.');
     } else {
       const left = state.checks.filter(c => c.required && !c.ok).length;
