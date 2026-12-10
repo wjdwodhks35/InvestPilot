@@ -19,7 +19,7 @@
   const rail=node('aside','workspace-rail');rail.id='workspace-rail';
   const brand=node('a','workspace-brand');brand.href='/';const mark=node('span','brand-mark','IP');brand.append(mark,node('span','','InvestPilot'));rail.append(brand,node('p','rail-caption','나의 투자 워크스페이스'));
   const menu=node('nav','workspace-menu');menu.setAttribute('aria-label','플랫폼 메뉴');
-  const items=[['/','내 자산','wallet'],['/live-watch','실시간 매매','chart'],['/rebalance','리밸런싱','wallet'],['/#dividend-section','배당 플래너','chart'],['/#paper-area','모의투자','lab'],['/#history-area','주문 기록','chart'],['/#news-area','뉴스·규칙','globe'],['/lab','국내 AI 실험실','lab'],['/lab/us','미국 AI 실험실','globe'],['/lab/comparison','예측 비교','chart'],['/settings','연결 설정','settings']];
+  const items=[['/','내 자산','wallet'],['/live-watch','실시간 매매','chart'],['/allocation','자산 배분','chart'],['/rebalance','리밸런싱','wallet'],['/#dividend-section','배당 플래너','chart'],['/#paper-area','모의투자','lab'],['/#history-area','주문 기록','chart'],['/#news-area','뉴스·규칙','globe'],['/lab','국내 AI 실험실','lab'],['/lab/us','미국 AI 실험실','globe'],['/lab/comparison','예측 비교','chart'],['/settings','연결 설정','settings']];
   const research=node('details','workspace-research');research.id='workspace-research';research.open=location.pathname.startsWith('/lab');research.append(node('summary','','전략·AI 실험'));
   const selected=items.find(([href])=>href===location.pathname);
   for(const [href,title,key] of items){const a=node('a','workspace-link');a.href=href;a.append(icon(key),node('span','',title));if(selected?.[0]===href){a.setAttribute('aria-current','page');}if(href.startsWith('/lab')){if(!research.parentNode)menu.append(research);research.append(a);}else menu.append(a);}

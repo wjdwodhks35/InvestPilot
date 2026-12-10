@@ -1,0 +1,109 @@
+"""Drive the allocation and paper-trading page with a fake Toss broker at desktop and mobile widths.
+Never talks to the real Toss API; any order call fails the check."""
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+PORT = 8017
+
+
+def serve():
+    import uvicorn
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from tests.test_allocation_paper import PaperBroker
+    from app import main, real_orders
+    fake = PaperBroker()
+    fake.quote_time = None  # quotes stamped with the real clock
+    owner = main.broker_accounts.get("owner")["broker"]
+    owner.account = "1"
+
+    async def trade(*args, **kwargs):
+        raise AssertionError("order API reached")
+    owner.read, owner.trade = fake.read, trade
+    real_orders.order_window = lambda now: True  # fill paper orders outside market hours
+    uvicorn.run(main.app, host="127.0.0.1", port=PORT, log_level="warning")
+
+
+def main():
+    if "--serve" in sys.argv:
+        serve(); return
+    import httpx
+    from playwright.sync_api import sync_playwright
+    root = Path(__file__).resolve().parents[1]
+    artifacts = root / "data/ui-verification"; artifacts.mkdir(parents=True, exist_ok=True)
+    origin = f"http://127.0.0.1:{PORT}"
+    with tempfile.TemporaryDirectory() as folder:
+        temp = Path(folder)
+        env = {**os.environ, "INVESTPILOT_DATABASE_URL": "", "INVESTPILOT_AUTH_ENABLED": "false",
+               "INVESTPILOT_DB": str(temp / "paper.db"), "INVESTPILOT_AI_DB": str(temp / "ai.db"),
+               "INVESTPILOT_AUTH_DB": str(temp / "auth.db"), "INVESTPILOT_DATA_DIR": str(temp),
+               "INVESTPILOT_REAL_ORDERS": "false", "INVESTPILOT_AUTO_REBALANCE": "false", "TOSS_CLIENT_ID": "",
+               "TOSS_CLIENT_SECRET": "", "TOSS_ACCOUNT_SEQ": "", "TOSS_STREAM_ENABLED": "false", "NEWS_RSS_URLS": "",
+               "OPENAI_API_KEY": "", "INVESTPILOT_MCP_ENABLED": "false", "INVESTPILOT_COLLECTION_ENABLED": "false",
+               "TELEGRAM_BOT_TOKEN": "", "INVESTPILOT_KEEP_AWAKE": "false"}
+        with (temp / "server.log").open("w") as log:
+            server = subprocess.Popen([sys.executable, "-m", "scripts.check_allocation_ui", "--serve"],
+                                      cwd=root, env=env, stdout=log, stderr=log)
+            try:
+                for _ in range(100):
+                    try:
+                        if httpx.get(origin + "/health", trust_env=False).status_code == 200:
+                            break
+                    except httpx.ConnectError:
+                        pass
+                    time.sleep(.1)
+                with sync_playwright() as p:
+                    browser = p.chromium.launch(executable_path=os.getenv("PLAYWRIGHT_CHROMIUM") or None)
+                    for width, height, label in [(1280, 1000, "desktop"), (390, 844, "mobile")]:
+                        page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=2)
+                        errors = []
+                        page.on("pageerror", lambda e: errors.append(str(e)))
+                        page.on("dialog", lambda d: d.accept())
+                        page.goto(origin + "/allocation")
+                        page.wait_for_selector(".al-question")
+                        for name, index in [("horizon", 2), ("loss", 2), ("goal", 2), ("experience", 1), ("income", 2)]:
+                            page.locator(f"input[name={name}][value='{index}']").check()
+                        page.get_by_role("button", name="추천 받기").click()
+                        page.wait_for_selector("#al-recommendation:not([hidden])")
+                        assert "중립형" in page.locator("#al-recommendation").inner_text()
+                        assert page.locator("#al-total").inner_text().startswith("합계 100%")
+                        page.screenshot(path=str(artifacts / f"allocation-survey-{label}.png"), full_page=True)
+                        page.get_by_role("button", name="배분 저장").click()
+                        page.wait_for_function("document.querySelector('#al-message').textContent.includes('저장했습니다')")
+                        page.get_by_role("button", name="실계좌 리밸런싱 목표로 적용…").click()
+                        page.wait_for_function("document.querySelector('#al-applied').textContent.includes('적용됨')")
+                        page.get_by_role("button", name="토스 계좌 비중 점검").click()
+                        page.wait_for_selector("#al-check-result:not([hidden]) .al-due")
+                        assert "리밸런싱 필요" in page.locator("#al-check-result").inner_text()
+                        if not page.locator("#al-start-box").evaluate("d => d.open"):
+                            page.locator("#al-start-summary").click()   # second viewport: reset the paper account
+                        page.locator("#al-start-button").click()
+                        page.wait_for_function("document.querySelector('#al-message').textContent.includes('시작했습니다')")
+                        page.wait_for_selector("#al-paper:not([hidden])")
+                        page.get_by_role("button", name="모의 리밸런싱 실행").click()
+                        page.wait_for_function("document.querySelector('#al-message').textContent.includes('모의 체결')")
+                        assert page.locator("#al-holdings tr").count() == 3
+                        page.locator("#al-options [name=use_limits]").check()
+                        page.locator("#al-options [name=auto]").check()
+                        page.get_by_role("button", name="설정 저장").click()
+                        page.wait_for_function("document.querySelector('#al-paper-chip').textContent.includes('자동')")
+                        page.locator("#al-paper-title").scroll_into_view_if_needed()
+                        page.screenshot(path=str(artifacts / f"allocation-paper-{label}.png"), full_page=True)
+                        overflow = page.evaluate("document.documentElement.scrollWidth > window.innerWidth + 1")
+                        assert not overflow, f"{label}: page scrolls sideways"
+                        assert not errors, errors
+                        page.close()
+                    browser.close()
+                print("allocation UI check passed")
+            finally:
+                server.terminate()
+                server.wait()
+                if server.returncode not in (0, -15):
+                    print((temp / "server.log").read_text())
+
+
+if __name__ == "__main__":
+    main()
