@@ -396,7 +396,8 @@ async def rebalance_auto_overview(request: Request):
     except rebalance.PlanError:
         key = None
     return rebalance_auto.overview(order_settings["enabled"], mandate, runs, settings, key,
-                                   datetime.now(timezone.utc), link, owner=user == "owner")
+                                   datetime.now(timezone.utc), link, owner=user == "owner",
+                                   account=order_settings)
 
 
 @app.post("/api/rebalance/auto/mandate")

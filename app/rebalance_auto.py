@@ -369,31 +369,37 @@ def status(mandate, runs, settings, key, now, link=None):
                 mandate=mandate, active=bool(mandate) and problem is None, problem=problem, runs=runs[:10])
 
 
-def overview(account_enabled, mandate, runs, settings, key, now, link=None, owner=True):
+def overview(account_enabled, mandate, runs, settings, key, now, link=None, owner=True, account=None):
     """Dashboard light: on only when the background loop would actually send orders now.
 
-    `key` is None when no Toss account is connected. The reason names the first switch that is off."""
-    checks = [
-        ("server_orders", "서버 실주문 스위치", real_orders.server_enabled(),
-         "서버 실주문 스위치(INVESTPILOT_REAL_ORDERS)가 꺼져 있습니다."),
-        ("server_auto", "서버 자동 매매 스위치", server_enabled(),
-         "서버 자동 매매 스위치(INVESTPILOT_AUTO_REBALANCE)가 꺼져 있습니다."),
-        ("owner", "소유자 계정", owner, "자동 매매는 소유자 계정에서만 돌아갑니다."),
-        ("account", "계정 실주문 스위치", bool(account_enabled), "계정의 실주문 승인 모드가 꺼져 있습니다."),
-        ("broker", "토스 계좌 연결", key is not None, "토스 계좌가 연결되지 않았습니다."),
-    ]
+    `key` is None when no Toss account is connected. `checks` are the setup steps in the order the
+    dashboard walks through them; the reason names the first required one that is not done.
+    The strategy-link step is recommended (hands-off), not required."""
+    linked = bool(link and link.get("enabled"))
     problem = mandate_problem(mandate, settings, key, now, link) if key is not None else None
-    checks.append(("mandate", "자동 주문 위임", key is not None and problem is None,
-                   problem or "토스 계좌를 연결한 뒤 위임 상태를 확인합니다."))
-    failed = next((c for c in checks if not c[2]), None)
+    checks = [
+        ("owner", "소유자 계정", owner, True, "자동 매매는 소유자 계정에서만 돌아갑니다."),
+        ("broker", "토스 계좌 연결", key is not None, True, "토스 계좌가 연결되지 않았습니다."),
+        ("account", "계정 실주문 스위치", bool(account_enabled), True, "계정의 실주문 승인 모드가 꺼져 있습니다."),
+        ("link", "전략 연동", linked, False, "전략 연동이 꺼져 있습니다. 켜면 전략 신호가 목표 비중을 알아서 바꿉니다."),
+        ("mandate", "자동 주문 위임", key is not None and problem is None, True,
+         problem or "토스 계좌를 연결한 뒤 위임 상태를 확인합니다."),
+        ("server_orders", "서버 실주문 스위치", real_orders.server_enabled(), True,
+         "서버 실주문 스위치(INVESTPILOT_REAL_ORDERS)가 꺼져 있습니다."),
+        ("server_auto", "서버 자동 매매 스위치", server_enabled(), True,
+         "서버 자동 매매 스위치(INVESTPILOT_AUTO_REBALANCE)가 꺼져 있습니다."),
+    ]
+    failed = next((c for c in checks if c[3] and not c[2]), None)
     last = runs[0] if runs else None
-    view = dict(
-        on=failed is None, reason=failed[3] if failed else None, interval_minutes=interval_minutes(),
-        checks=[dict(id=i, label=label, ok=ok) for i, label, ok, _ in checks],
+    limits = {k: (account or {}).get(k) for k in ("per_order_krw", "daily_buy_krw")}
+    return dict(
+        on=failed is None, reason=failed[4] if failed else None, interval_minutes=interval_minutes(),
+        checks=[dict(id=i, label=label, ok=ok, required=required, detail=None if ok else detail)
+                for i, label, ok, required, detail in checks],
+        mandate_status=(mandate or {}).get("status"), account_limits=limits,
         expires_at=mandate["expires_at"] if mandate and failed is None else None,
         follow=((mandate.get("follow") or {}).get("name") if failed is None else None),
         last_run=dict(at=last["at"], outcome=last["outcome"], reason=last.get("reason")) if last else None)
-    return view
 
 
 def report(entry, previous=None):

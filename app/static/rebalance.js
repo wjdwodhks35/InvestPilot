@@ -445,6 +445,11 @@
             renderAuto(state.auto, state.settings);
         } catch (error) { say(error.message); }
     }
-    load().then(() => loadHeld());
+    load().then(() => {
+        // Opened from the dashboard setup steps: scroll again once the async sections have their height.
+        const target = location.hash && document.getElementById(location.hash.slice(1));
+        if (target) setTimeout(() => target.scrollIntoView({block: "start"}), 300);
+        loadHeld();
+    });
     document.addEventListener("rebalance:reload", () => load());   // strategy link rewrote the targets
 })();
