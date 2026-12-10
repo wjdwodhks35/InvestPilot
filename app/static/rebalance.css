@@ -75,3 +75,6 @@ fieldset { border: 1px solid #bdbdbd; border-radius: 10px; padding: .5rem .75rem
 .rb-runs li { padding: .5rem .75rem; border: 1px solid #d4d4d4; border-radius: 8px; overflow-wrap: anywhere; }
 .rb-runs li small { display: block; }
 .rb-runs:empty::after { content: "아직 자동 실행 기록이 없습니다."; color: #525252; font-size: 12px; }
+#rb-link-chip[data-on="true"] { background: #202020; color: #fff; }
+#rb-link-status ul { margin: .3rem 0; padding-left: 1.1rem; }
+#rb-link-form select { min-height: 41px; }

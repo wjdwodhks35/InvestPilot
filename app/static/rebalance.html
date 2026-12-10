@@ -6,7 +6,7 @@
   <title>InvestPilot · 리밸런싱</title>
   <link rel="stylesheet" href="/static/material.css?v=monochrome">
   <link rel="stylesheet" href="/static/workspace.css?v=monochrome">
-  <link rel="stylesheet" href="/static/rebalance.css?v=3">
+  <link rel="stylesheet" href="/static/rebalance.css?v=4">
 </head>
 <body>
 <main>
@@ -38,6 +38,24 @@
     <button type="button" id="rb-reconcile">주문 내역 확인 (대사)</button>
   </section>
 
+
+  <section aria-labelledby="rb-link-title" id="strategy-link">
+    <div class="rb-heading">
+      <h2 id="rb-link-title">전략 연동</h2>
+      <span id="rb-link-chip" class="chip"></span>
+    </div>
+    <p class="helper">켜 두면 매달 첫 거래일과 급락 대피·복귀 때 고른 전략의 신호로 아래 목표 비중을 바꿉니다. 목표는 계좌 총 평가금액 × 전략 비중 × 전략 안 비중이고, 목표에 없는 보유 종목은 그대로 둡니다. <strong>주문은 바뀐 목표로 계획을 만들고 직접 승인해야 나갑니다.</strong> 목표가 바뀌면 텔레그램으로 알려 드립니다.</p>
+    <form id="rb-link-form">
+      <div class="rb-settings-grid">
+        <label>전략<select name="strategy" id="rb-link-strategy"></select></label>
+        <label>이 전략에 쓸 비중 (계좌의 %)<input name="sleeve_pct" type="number" min="5" max="100" step="1" value="15" required></label>
+      </div>
+      <label class="rb-confirm"><input type="checkbox" name="enabled"> <span>전략 연동 켜기 (지금 목표 비중을 전략 목표로 바꿉니다)</span></label>
+      <p class="rb-approve-row"><button type="submit">연동 설정 저장</button> <button type="button" id="rb-link-check" class="outlined">지금 신호 확인</button></p>
+    </form>
+    <div id="rb-link-status" class="rb-after" hidden></div>
+  </section>
+
   <section aria-labelledby="rb-targets-title">
     <h2 id="rb-targets-title">1. 목표 비중</h2>
     <p class="helper">국내는 6자리 종목코드, 미국은 티커(예: AAPL)를 입력하세요. 합계 100%에서 남는 비중이 현금 목표입니다. 목표에 없는 보유 종목은 목표 0%로 보고 축소를 제안합니다.</p>
@@ -51,10 +69,11 @@
       </div>
       <p><button type="button" id="rb-add" class="outlined">종목 추가</button> <span id="rb-cash-target" class="muted"></span></p>
       <div class="rb-settings-grid">
-        <label>허용 범위 (±%p)<input name="band_pct" type="number" min="0.5" max="20" step="0.5" required></label>
+        <label>허용 범위 (±%p)<input name="band_pct" type="number" min="0" max="20" step="0.1" required></label>
         <label>계획 1회 매매 한도 (원)<input name="max_plan_krw" type="number" min="10000" max="50000000" step="10000" required></label>
         <label>국내 매도 거래세 (%)<input name="kr_sell_tax_pct" type="number" min="0" max="1" step="0.01" required></label>
       </div>
+      <label class="rb-confirm"><input type="checkbox" name="keep_untargeted"> <span>목표에 없는 보유 종목은 팔지 않고 그대로 두기</span></label>
       <button type="submit">목표 저장</button>
     </form>
   </section>
@@ -143,7 +162,8 @@
     </div>
   </li>
 </template>
-<script src="/static/rebalance.js?v=3" defer></script>
+<script src="/static/rebalance.js?v=4" defer></script>
+<script src="/static/strategy-link.js?v=1" defer></script>
 <script src="/static/workspace.js?v=allocation" defer></script>
 <script src="/static/auth.js" defer></script>
 </body>

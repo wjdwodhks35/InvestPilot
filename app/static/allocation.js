@@ -180,12 +180,13 @@
 
     $("al-apply").addEventListener("click", event => guarded(event.currentTarget, async () => {
         if (!meta.allocation) throw Error("먼저 배분을 저장하세요.");
-        const ok = window.confirm("저장된 배분을 실계좌 리밸런싱 목표 비중으로 바꿉니다. 주문은 보내지 않지만, 자동 주문 위임은 다시 승인해야 합니다. 적용할까요?");
+        const ok = window.confirm("저장된 배분을 실계좌 리밸런싱 목표 비중으로 바꿉니다. 주문은 보내지 않지만, 자동 주문 위임은 다시 승인해야 하고 전략 연동이 켜져 있으면 꺼집니다. 적용할까요?");
         if (!ok) return;
-        await call("/api/allocation/apply", "POST");
+        const applied = await call("/api/allocation/apply", "POST");
         const state = await call("/api/allocation");
         renderApplied(state.applied, state.applied_at);
-        say("리밸런싱 목표 비중에 적용했습니다. 주문은 리밸런싱 화면에서 계획을 만들고 승인해야 나갑니다.");
+        say("리밸런싱 목표 비중에 적용했습니다. 주문은 리밸런싱 화면에서 계획을 만들고 승인해야 나갑니다."
+            + (applied.link_disabled ? " 전략 연동은 껐습니다." : ""));
     }));
 
     // ---------------------------------------------------------------- drift

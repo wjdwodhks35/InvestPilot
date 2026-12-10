@@ -43,9 +43,11 @@ ZERO = Decimal(0)
 class RebalanceSettings(BaseModel):
     """Target weight (%) per symbol. Whatever is left up to 100% is the cash target."""
     targets: dict[str, float] = Field(default_factory=dict)
-    band_pct: float = Field(default=2.0, ge=0.5, le=20)
+    band_pct: float = Field(default=2.0, ge=0, le=20)
     max_plan_krw: int = Field(default=3_000_000, ge=10_000, le=50_000_000)
     kr_sell_tax_pct: float = Field(default=0.20, ge=0, le=1)
+    # Leave holdings that are not in `targets` as they are (a strategy runs on part of the account).
+    keep_untargeted: bool = False
 
     @field_validator("targets")
     @classmethod
@@ -283,9 +285,12 @@ def analyze(raw, settings, now):
     positions, wanted = [], []
     for row in sorted(rows.values(), key=lambda r: r["value_krw"], reverse=True):
         current = row["value_krw"] / total * 100
-        target = Decimal(str(settings.targets.get(row["symbol"], 0)))
+        kept = settings.keep_untargeted and row["symbol"] not in settings.targets
+        target = current if kept else Decimal(str(settings.targets.get(row["symbol"], 0)))
         diff = current - target
-        if abs(diff) <= band:
+        if kept:
+            action, reason = "유지", "목표에 없는 보유 종목이라 그대로 둡니다(전략 밖 보유)."
+        elif abs(diff) <= band:
             action, reason = "유지", f"목표 {pct(target)}%와 차이 {pct(diff):+}%p, 허용 범위 ±{settings.band_pct}%p 안"
         elif diff > 0:
             action = "축소"
@@ -360,7 +365,9 @@ def analyze(raw, settings, now):
     return dict(
         fx=fx, total_krw=money(total, "KRW"),
         cash={cur: money(cash[cur], cur) for cur in cash},
-        cash_target_pct=pct(100 - sum((Decimal(str(v)) for v in settings.targets.values()), ZERO)),
+        cash_target_pct=pct(100 - sum((Decimal(str(v)) for v in settings.targets.values()), ZERO)
+                            - sum((Decimal(p["current_pct"]) for p in positions
+                                   if settings.keep_untargeted and p["symbol"] not in settings.targets), ZERO)),
         cash_pct=pct(cash_krw / total * 100),
         positions=positions, orders=orders, after=after,
         gross_krw=money(gross, "KRW"),
@@ -391,7 +398,8 @@ def balance(rows, cash, rate, settings):
         cash_pct=pct(cash_krw / total * 100) if total else None,
         positions=[dict(symbol=r["symbol"], name=r["name"], quantity=text(r["quantity"]),
                         pct=pct(values[r["symbol"]] / total * 100) if total else None,
-                        target_pct=settings.targets.get(r["symbol"], 0.0)) for r in rows],
+                        target_pct=settings.targets.get(r["symbol"], None if settings.keep_untargeted else 0.0))
+                   for r in rows],
     )
 
 

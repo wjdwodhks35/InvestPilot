@@ -30,7 +30,7 @@ from app.market_flow import scanner as flow_scanner
 from app.dashboard_signals import MOVE_PERCENT, dashboard_signals
 from app.watch_market import (WATCH_REFRESH_SECONDS, holding_assessment, refresh_watch, refresh_watch_if_due, timestamp,
                                watch_holdings_current)
-from app import real_orders, rebalance, rebalance_auto, allocation, paper_rebalance, strategy_paper
+from app import real_orders, rebalance, rebalance_auto, allocation, paper_rebalance, strategy_paper, strategy_link
 import httpx
 
 @asynccontextmanager
@@ -50,6 +50,7 @@ async def web_lifespan(app):
     if paper_rebalance.server_enabled():
         tasks.append(asyncio.create_task(paper_rebalancer.loop()))
         tasks.append(asyncio.create_task(strategy_paper_loop.loop()))
+    tasks.append(asyncio.create_task(strategy_link_loop.loop()))
     if collector.enabled: tasks.append(asyncio.create_task(collector.loop()))
     elif news_service.feeds: tasks.append(asyncio.create_task(news_service.loop()))
     try:
@@ -120,6 +121,20 @@ def as_user(user_id):
 auto_rebalancer=rebalance_auto.AutoRebalancer(broker_accounts,lambda user_id: account_runtime.get(user_id)['engine'],as_user)
 paper_rebalancer=paper_rebalance.PaperRebalancer(broker_accounts,lambda user_id: account_runtime.get(user_id)['engine'],as_user)
 strategy_paper_loop=strategy_paper.StrategyPaperLoop(broker_accounts,lambda user_id: account_runtime.get(user_id)['engine'],as_user)
+
+
+
+async def notify_strategy_link(text):
+    """Telegram message for a strategy target change (owner's bot). Silently skipped when not set up."""
+    from app.alerts import send_message
+    if not alert_monitor.alerts_enabled:
+        return
+    async with httpx.AsyncClient(timeout=15) as client:
+        await send_message(client, alert_monitor.token, alert_monitor.chat_id, text)
+
+
+notify_strategy_link.base_url = alert_monitor.base_url
+strategy_link_loop=strategy_link.StrategyLinkLoop(lambda user_id: account_runtime.get(user_id)['engine'],as_user,notify_strategy_link)
 
 @app.middleware('http')
 async def account_scope(request:Request,call_next):
@@ -537,7 +552,9 @@ async def apply_allocation():
         settings = await asyncio.to_thread(allocation.apply, engine, datetime.now(timezone.utc))
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
-    return {"settings": settings.model_dump()}
+    # The allocation now owns the targets: a strategy link would overwrite them, so turn it off.
+    link_disabled = await asyncio.to_thread(strategy_link.disable, engine)
+    return {"settings": settings.model_dump(), "link_disabled": link_disabled}
 
 
 @app.post("/api/allocation/check")
@@ -670,6 +687,49 @@ async def refresh_strategies(request: Request):
     strategy_job(request, lambda broker, eng, progress: strategy_paper.refresh(
         broker, eng, datetime.now(timezone.utc), asyncio.to_thread))
     return await strategy_view(request)
+
+
+# ---------------------------------------------------------------- strategy link (targets only; orders need approval)
+
+async def link_view(request):
+    state = await asyncio.to_thread(strategy_link.load, engine)
+    return {"link": strategy_link.view(state), "job": strategy_paper.job_status("link:" + request_user(request)),
+            "telegram": alert_monitor.alerts_enabled}
+
+
+def start_link_check(request, force):
+    user = request_user(request)
+    bound = engine
+
+    async def work(progress):
+        progress("전략 신호를 계산하는 중")
+        await strategy_link.check(bound, datetime.now(timezone.utc), asyncio.to_thread,
+                                  notify_strategy_link if user == "owner" else None, force=force)
+    key = "link:" + user
+    return strategy_paper.launch(key, work)
+
+
+@app.get("/api/strategy-link")
+async def strategy_link_state(request: Request):
+    return await link_view(request)
+
+
+@app.put("/api/strategy-link")
+async def save_strategy_link(data: strategy_link.LinkSettings, request: Request):
+    await asyncio.to_thread(strategy_link.save_settings, engine, data)
+    if data.enabled:
+        start_link_check(request, False)
+    return await link_view(request)
+
+
+@app.post("/api/strategy-link/check")
+async def check_strategy_link(request: Request):
+    state = await asyncio.to_thread(strategy_link.load, engine)
+    if not state["enabled"]:
+        raise HTTPException(409, "먼저 전략 연동을 켜세요.")
+    if not start_link_check(request, True):
+        raise HTTPException(409, "전략 신호를 이미 계산하고 있습니다.")
+    return await link_view(request)
 
 
 @app.get('/api/market/quotes')
