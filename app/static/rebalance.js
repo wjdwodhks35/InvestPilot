@@ -80,6 +80,7 @@
         form.elements.band_pct.value = settings.band_pct;
         form.elements.max_plan_krw.value = settings.max_plan_krw;
         form.elements.kr_sell_tax_pct.value = settings.kr_sell_tax_pct;
+        form.elements.keep_untargeted.checked = !!settings.keep_untargeted;
         updateCash();
     }
 
@@ -91,6 +92,7 @@
             const saved = await call("/api/rebalance/settings", "PUT", {
                 targets: readTargets(), band_pct: form.elements.band_pct.valueAsNumber,
                 max_plan_krw: form.elements.max_plan_krw.valueAsNumber,
+                keep_untargeted: form.elements.keep_untargeted.checked,
                 kr_sell_tax_pct: form.elements.kr_sell_tax_pct.valueAsNumber,
             });
             fillSettings(saved);
@@ -229,7 +231,7 @@
         const body = el("tbody");
         for (const p of balance.positions) {
             const tr = el("tr");
-            tr.append(el("td", p.name), el("td", `${p.quantity}주`), el("td", pct(p.pct)), el("td", pct(p.target_pct)));
+            tr.append(el("td", p.name), el("td", `${p.quantity}주`), el("td", pct(p.pct)), el("td", p.target_pct == null ? "유지" : pct(p.target_pct)));
             body.append(tr);
         }
         table.append(head, body);
@@ -388,4 +390,5 @@
         } catch (error) { say(error.message); }
     }
     load();
+    document.addEventListener("rebalance:reload", () => load());   // strategy link rewrote the targets
 })();

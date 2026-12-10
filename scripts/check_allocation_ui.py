@@ -111,6 +111,21 @@ def main():
                         page.locator("#st-title").scroll_into_view_if_needed()
                         page.screenshot(path=str(artifacts / f"strategies-{label}.png"), full_page=True)
                         page.locator("#strategies").screenshot(path=str(artifacts / f"strategies-section-{label}.png"))
+                        # Strategy link on the rebalancing page: rewrites targets only.
+                        page.goto(origin + "/rebalance")
+                        page.wait_for_selector("#rb-link-strategy option", state="attached")
+                        page.locator("#rb-link-form [name=sleeve_pct]").fill("20")
+                        page.locator("#rb-link-form [name=enabled]").check()
+                        page.get_by_role("button", name="연동 설정 저장").click()
+                        page.wait_for_function("document.querySelector('#rb-message').textContent.includes('전략 목표를 반영했습니다')", timeout=30000)
+                        page.wait_for_function("document.querySelector('#rb-settings [name=keep_untargeted]').checked")
+                        assert page.locator("#rb-target-rows tr").count() >= 5   # sector ETFs, bond, world, S&P500
+                        assert "10%" in page.locator("#rb-link-status").inner_text()
+                        page.locator("#strategy-link").screenshot(path=str(artifacts / f"strategy-link-{label}.png"))
+                        if label == "mobile":
+                            page.locator("#rb-link-form [name=enabled]").uncheck()
+                            page.get_by_role("button", name="연동 설정 저장").click()
+                            page.wait_for_function("document.querySelector('#rb-link-chip').textContent.includes('꺼짐')")
                         overflow = page.evaluate("document.documentElement.scrollWidth > window.innerWidth + 1")
                         assert not overflow, f"{label}: page scrolls sideways"
                         assert not errors, errors
