@@ -19,7 +19,7 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from app import real_orders
+from app import krx_calendar, real_orders
 from app.live_watch import KST, read_setting, write_setting
 from app.portfolio import exchange_rate
 
@@ -39,7 +39,7 @@ RETRYABLE = {"planned", "unknown", "waiting_cash"}
 UNRESOLVED = {"unknown", "submitting"}
 # Never reached Toss as an order (or Toss refused it): the account did not change.
 NOT_SENT = {"planned", "price_moved", "stale_quote", "waiting_cash", "refused", "not_sent_confirmed", "skipped",
-            "held"}
+            "held", "protected", "stopped"}
 STALE_SECONDS = 60
 RECONCILE_AFTER = timedelta(minutes=10)
 ZERO = Decimal(0)
@@ -321,8 +321,22 @@ def us_regular_open(calendar, now):
         return False
 
 
-def market_open(market, now, us_open):
-    return real_orders.order_window(now) if market == "KR" else bool(us_open)
+def market_open(market, now, us_open, kr=None):
+    """KR needs a confirmed KRX session (app.krx_calendar.Session); without one it counts as closed."""
+    return bool(kr and kr.open) if market == "KR" else bool(us_open)
+
+
+def closed_reason(market, kr=None):
+    if market == "KR":
+        return (kr or krx_calendar.CLOSED).reason
+    return "미국 정규장 중에만 주문할 수 있습니다."
+
+
+async def kr_session_for(broker, orders, now):
+    """Read the KRX session only when a domestic order is involved."""
+    if any(o["market"] == "KR" for o in orders):
+        return await krx_calendar.kr_session(broker, now)
+    return None
 
 
 # ---------------------------------------------------------------- plan
@@ -538,7 +552,7 @@ async def create_plan(broker, engine, now, run, source="manual"):
 
 # ---------------------------------------------------------------- approval
 
-def check_approval(plan, approval, settings, order_settings, now, us_open, plans=()):
+def check_approval(plan, approval, settings, order_settings, now, us_open, plans=(), kr=None):
     if not real_orders.server_enabled():
         raise real_orders.OrderRefused("서버에서 실주문이 꺼져 있습니다.")
     if not order_settings["enabled"]:
@@ -553,6 +567,12 @@ def check_approval(plan, approval, settings, order_settings, now, us_open, plans
     if pending:
         raise real_orders.OrderRefused(
             f"결과를 모르는 주문({pending[0]['name']})이 있어 새 주문을 멈췄습니다. 주문 내역 확인(대사)을 먼저 하세요.")
+    # Protected symbols use the latest list, not the one the plan was built with.
+    guarded = [orders[p.id] for p in approval.orders if p.id in orders and orders[p.id]["symbol"] in settings.protected]
+    if guarded:
+        names = ", ".join(dict.fromkeys(o["name"] for o in guarded))
+        raise real_orders.OrderRefused(
+            f"보호 종목({names})이 들어 있는 계획이라 승인하지 않았습니다. 새 계획을 만드세요.")
     created = datetime.fromisoformat(plan["created_at"])
     gross = ZERO
     rate = Decimal(plan["fx"]["rate"]) if plan.get("fx") else None
@@ -573,10 +593,8 @@ def check_approval(plan, approval, settings, order_settings, now, us_open, plans
             raise real_orders.OrderRefused(f"{label}: 계획 수량보다 많이 주문할 수 없습니다.")
         if order["status"] == "unknown" and pick.quantity != order.get("approved_quantity"):
             raise real_orders.OrderRefused(f"{label}: 응답 확인 중인 주문은 같은 수량으로만 다시 보낼 수 있습니다.")
-        if not market_open(order["market"], now, us_open):
-            raise real_orders.OrderRefused(
-                f"{label}: " + ("국내 정규장(09:00~15:20) 중에만 주문할 수 있습니다." if order["market"] == "KR"
-                                else "미국 정규장 중에만 주문할 수 있습니다."))
+        if not market_open(order["market"], now, us_open, kr):
+            raise real_orders.OrderRefused(f"{label}: {closed_reason(order['market'], kr)}")
         price = Decimal(order["price"]) * pick.quantity
         gross += price if order["currency"] == "KRW" else price * (rate or ZERO)
     if gross > settings.max_plan_krw:
@@ -593,18 +611,40 @@ async def approve(broker, engine, plan_id, approval, now, run):
     same_account(plan, broker)
     markets = {o["market"] for o in plan["orders"] if o["id"] in {p.id for p in approval.orders}}
     us_open = us_regular_open(await broker.read("/api/v1/market-calendar/US"), now) if "US" in markets else False
-    check_approval(plan, approval, settings, order_settings, now, us_open, plans)
-    return await execute(broker, engine, plan_id, approval, settings, order_settings, now, us_open, run)
+    kr = await krx_calendar.kr_session(broker, now) if "KR" in markets else None
+    check_approval(plan, approval, settings, order_settings, now, us_open, plans, kr)
+    return await execute(broker, engine, plan_id, approval, settings, order_settings, now, us_open, run, kr)
 
 
-async def execute(broker, engine, plan_id, approval, settings, order_settings, now, us_open, run):
-    """Claim the picked orders under the write lock, then send sells first and buys after."""
+async def still_allowed(broker, engine, plan, order, run):
+    """Checked right before each order is sent: (status, reason) to hold it back, or None.
+
+    The real-order switches, the connected account and the protected list are read again, so a
+    change made after approval (or during an automatic run) applies to the orders not yet sent."""
+    order_settings, _ = await run(real_orders.load, engine)
+    if not real_orders.server_enabled() or not order_settings["enabled"]:
+        return "stopped", "실주문이 꺼져 남은 주문을 보내지 않았습니다."
+    if plan.get("account_key") != account_key(broker):
+        return "stopped", "연결된 토스 계좌가 바뀌어 남은 주문을 보내지 않았습니다."
+    settings, _ = await run(load, engine)
+    if order["symbol"] in settings.protected:
+        return "protected", "보호 종목으로 지정되어 보내지 않았습니다. 새 계획을 만드세요."
+    return None
+
+
+async def execute(broker, engine, plan_id, approval, settings, order_settings, now, us_open, run, kr=None,
+                  guard=None):
+    """Claim the picked orders under the write lock, then send sells first and buys after.
+
+    Right before each send the latest state is checked (`still_allowed`, then `guard(order)` for
+    automatic runs). A "stopped" answer holds back this and every later order of the run; a
+    "protected" answer holds back only that order."""
     picks = {p.id: p.quantity for p in approval.orders}
 
     def claim(stored):
         # Re-check under the write lock so a double click (or a parallel auto run) cannot send twice.
-        _, latest = load(engine)
-        check_approval(stored, approval, settings, order_settings, now, us_open, latest)
+        latest_settings, latest = load(engine)
+        check_approval(stored, approval, latest_settings, order_settings, now, us_open, latest, kr)
         for order in stored["orders"]:
             if order["id"] in picks:
                 order.update(status="submitting", approved_quantity=picks[order["id"]],
@@ -615,18 +655,27 @@ async def execute(broker, engine, plan_id, approval, settings, order_settings, n
     plan = await run(update_plan, engine, plan_id, claim)
     chosen = sorted((o for o in plan["orders"] if o["id"] in picks), key=lambda o: o["side"] != "SELL")
     uncertain = False
+    stopped = None
+
+    async def check(order):
+        return await still_allowed(broker, engine, plan, order, run) or (guard and await guard(order))
+
     for order in chosen:
         if uncertain:
             # Never stack new orders on top of one whose outcome is unknown.
             fields = dict(status="held", error="앞 주문의 결과를 몰라 보내지 않았습니다. 대사 후 새 계획으로 다시 하세요.")
+        elif stopped:
+            fields = dict(status="stopped", error=stopped)
         else:
-            fields = await send_one(broker, order, now)
+            fields = await send_one(broker, order, now, check)
             uncertain = fields["status"] in UNRESOLVED
+            if fields["status"] == "stopped":
+                stopped = fields["error"]
         plan = await run(update_order, engine, plan_id, order["id"], fields)
     return plan
 
 
-async def send_one(broker, order, now=None):
+async def send_one(broker, order, now=None, check=None):
     quantity = order["approved_quantity"]
     price = Decimal(order["price"])
     quotes = await broker.read("/api/v1/prices", params={"symbols": order["symbol"]})
@@ -647,6 +696,8 @@ async def send_one(broker, order, now=None):
         if Decimal(str(power["cashBuyingPower"])) < needed:
             return dict(status="waiting_cash",
                         error="매수 가능 금액이 부족해 보내지 않았습니다. 매도 체결 후 다시 승인하세요.")
+    if check and (blocked := await check(order)):
+        return dict(status=blocked[0], error=blocked[1])
     body = {"clientOrderId": order["id"], "symbol": order["symbol"], "side": order["side"],
             "orderType": "LIMIT", "timeInForce": "DAY", "quantity": str(quantity), "price": order["price"]}
     status, order_id, error = await real_orders.submit(broker, body)
@@ -671,7 +722,8 @@ def fill_state(order):
             "unknown": "결과 불명 (대사 필요)", "waiting_cash": "전송 전 중단: 현금 부족",
             "price_moved": "전송 전 중단: 가격 변동", "stale_quote": "전송 전 중단: 오래된 시세",
             "refused": "실패 (주문 안 됨)", "not_sent_confirmed": "전송 안 됨 확인", "checked": "토스 앱에서 확인함",
-            "skipped": "자동 실행에서 제외", "held": "전송 전 중단: 앞 주문 결과 불명"}.get(order["status"], order["status"])
+            "skipped": "자동 실행에서 제외", "held": "전송 전 중단: 앞 주문 결과 불명",
+            "protected": "전송 전 중단: 보호 종목", "stopped": "전송 전 중단: 주문 조건 변경"}.get(order["status"], order["status"])
 
 
 def sent_state(order):

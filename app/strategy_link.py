@@ -17,7 +17,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field, field_validator
 
-from app import rebalance, strategies, strategy_paper
+from app import krx_calendar, rebalance, strategies, strategy_paper
 from app.live_watch import KST, read_setting, write_setting
 from app.rebalance import RebalanceSettings
 
@@ -220,7 +220,7 @@ class StrategyLinkLoop:
             await asyncio.sleep(strategy_paper.paper.interval_minutes() * 60)
             try:
                 now = datetime.now(KST)
-                if not rebalance.market_open("KR", now, False):
+                if not krx_calendar.clock_window(now):   # targets only; orders check KRX calendar
                     continue
                 engine = await asyncio.to_thread(self.engine_for, "owner")
                 with self.set_user("owner"):

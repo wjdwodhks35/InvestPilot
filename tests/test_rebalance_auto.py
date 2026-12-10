@@ -7,6 +7,7 @@ import pytest
 
 from app import rebalance as rb
 from app import rebalance_auto as auto
+from app import krx_calendar as krx
 from app import real_orders as ro
 from app.engine import Engine
 from test_rebalance import NOW, FakeBroker, inline, holding
@@ -115,7 +116,8 @@ def test_per_run_limit_and_minimum_cash(engine):
                                                    max_plan_krw=5_000_000))
     mandate(engine2, broker2, min_cash_krw=400_000)
     plan = asyncio.run(rb.create_plan(broker2, engine2, NOW, inline))
-    picks, skipped = auto.select(plan, auto.load(engine2)[0], rb.load(engine2)[0], Decimal(3_000_000), NOW, False)
+    picks, skipped = auto.select(plan, auto.load(engine2)[0], rb.load(engine2)[0], Decimal(3_000_000), NOW, False,
+                                   krx.Session(True))
     # 600,000 cash - 400,000 floor = 200,000 -> one share of 000660 at 180,000 (+fee).
     assert [(o["symbol"], q) for o, q in picks] == [("000660", 1)]
 
@@ -198,7 +200,7 @@ def test_api_mandate_stop_run_and_reconcile(tmp_path, monkeypatch):
     monkeypatch.setattr(owner, "read", fake.read)
     monkeypatch.setattr(owner, "trade", fake.trade)
     monkeypatch.setattr(owner, "account", "1")
-    monkeypatch.setattr(ro, "order_window", lambda now: True)
+    monkeypatch.setattr(krx, "session", lambda calendar, now: krx.Session(True))
     with TestClient(main.app) as client:
         client.put("/api/real-orders/settings", json={"enabled": True, "per_order_krw": 300000, "daily_buy_krw": 1000000})
         client.put("/api/rebalance/settings", json={"targets": TARGETS, "band_pct": 2, "max_plan_krw": 5_000_000,

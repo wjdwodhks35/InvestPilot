@@ -18,7 +18,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from app import paper_rebalance as paper
-from app import rebalance, strategies, strategy_data
+from app import krx_calendar, rebalance, strategies, strategy_data
 from app.live_watch import KST, read_setting, write_setting
 from app.rebalance import RebalanceSettings, dec, pct, text
 
@@ -228,10 +228,13 @@ async def rebalance_account(broker, account, weights, names, now, kospi, tax_pct
     for order in plan["orders"]:
         order["name"] = names.get(order["symbol"], order["name"])
     tax_rate = Decimal(str(tax_pct)) / 100
+    kr = await rebalance.kr_session_for(broker, plan["orders"], now)   # holiday / unknown -> no fills
     skipped = []
+    closed = False
     for order in plan["orders"]:
-        if not rebalance.market_open(order["market"], now, False):
-            skipped.append((order, "장 운영 시간이 아님"))
+        if not rebalance.market_open(order["market"], now, False, kr):
+            skipped.append((order, rebalance.closed_reason(order["market"], kr)))
+            closed = True
             continue
         trade = paper.fill(account, order, order["quantity"], tax_rate, now, entry["id"])
         if trade:
@@ -248,7 +251,7 @@ async def rebalance_account(broker, account, weights, names, now, kospi, tax_pct
     else:
         entry["reason"] = "이미 목표 비중입니다."
     # Done for the month unless a needed order could not be filled (e.g. outside market hours).
-    if not any(r == "장 운영 시간이 아님" for _, r in skipped):
+    if not closed:
         account["last_rebalanced_at"] = now.isoformat()
         account["month_done"] = now.astimezone(KST).strftime("%Y-%m")
         if account.get("crash"):
@@ -338,7 +341,7 @@ def due(state, now):
     """True when an automatic monthly rebalance should run now."""
     if not state or not state.get("auto"):
         return False
-    if not rebalance.market_open("KR", now, False):
+    if not krx_calendar.clock_window(now):   # clock pre-filter; fills check the KRX calendar
         return False
     month = now.astimezone(KST).strftime("%Y-%m")
     return any(a.get("month_done") != month for a in state["accounts"].values())
@@ -420,7 +423,7 @@ class StrategyPaperLoop:
                 with self.set_user("owner"):
                     if due(state, now):
                         await run_all(broker, engine, now, asyncio.to_thread, trigger="schedule")
-                    elif rebalance.market_open("KR", now, False):
+                    elif krx_calendar.clock_window(now):
                         await crash_daily(broker, engine, now, asyncio.to_thread)
                         await refresh(broker, engine, now, asyncio.to_thread)
             except asyncio.CancelledError:

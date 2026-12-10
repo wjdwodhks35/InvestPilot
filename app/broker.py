@@ -25,7 +25,8 @@ READ_PATHS = {"/api/v1/accounts", "/api/v1/holdings", "/api/v1/prices",
               "/api/v1/exchange-rate", "/api/v1/rankings", "/api/v1/stocks", "/api/v1/candles",
               "/api/v1/sellable-quantity", "/api/v1/buying-power",
               # Read-only: open-order list, commission rates, US session hours (rebalancing).
-              "/api/v1/orders", "/api/v1/commissions", "/api/v1/market-calendar/US"}
+              "/api/v1/orders", "/api/v1/commissions", "/api/v1/market-calendar/US",
+              "/api/v1/market-calendar/KR"}
 ORDER_PATH = re.compile(r"/api/v1/orders(/[A-Za-z0-9_-]{1,200}(/cancel)?)?")
 
 
