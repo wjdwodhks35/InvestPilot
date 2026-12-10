@@ -349,7 +349,7 @@ def analyze(raw, settings, now):
         if quote.get("currency") == row["currency"] and dec(quote.get("lastPrice")):
             row["price"] = dec(quote.get("lastPrice"))
     for symbol in settings.targets:
-        if symbol not in rows:
+        if symbol not in rows and settings.targets[symbol]:   # a 0% target with nothing held needs no row
             quote = quotes.get(symbol) or {}
             rows[symbol] = dict(symbol=symbol, name=(raw.get("names") or {}).get(symbol, symbol),
                                 currency=quote.get("currency"),
@@ -521,7 +521,7 @@ async def read_account(broker, symbols):
 async def create_plan(broker, engine, now, run, source="manual"):
     key = account_key(broker)
     settings, _ = await run(load, engine)
-    raw = await read_account(broker, settings.targets)
+    raw = await read_account(broker, [s for s, p in settings.targets.items() if p])
     raw["names"] = await run(known_names, engine)
     plan = analyze(raw, settings, now)
     await run(remember_names, engine, {p["symbol"]: p["name"] for p in plan["positions"]})

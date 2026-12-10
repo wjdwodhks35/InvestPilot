@@ -3,10 +3,12 @@
 When enabled, on the first KRX session of each month (and when the crash rule switches, for the
 balanced + S&P500 strategy) the rebalancing targets become:
     target % of a symbol = sleeve % x strategy weight of that symbol
-with `keep_untargeted` so holdings outside the strategy are left alone.
+with `keep_untargeted` so holdings outside the strategy are left alone. Symbols the strategy
+targeted in the last few months but dropped get 0% so they are sold rather than kept.
 
-This only rewrites targets and notifies. Orders still go out only from the rebalancing screen
-after a person approves them (app.rebalance); nothing here sends, approves or cancels orders.
+This only rewrites targets and notifies; nothing here sends, approves or cancels orders. Orders go
+out after a person approves a plan, or from automatic mode when the owner approved a mandate that
+follows the link (app.rebalance_auto).
 """
 
 import asyncio
@@ -21,6 +23,8 @@ from app.rebalance import RebalanceSettings
 
 STATE_KEY = "strategy_link"
 EVENT_LIMIT = 30
+LINK_BAND = 0.5        # %p of the account; avoids trading every small price move
+RETIRE_MONTHS = 3      # a dropped symbol keeps a 0% target this long so it gets sold
 log = logging.getLogger(__name__)
 
 
@@ -40,7 +44,7 @@ class LinkSettings(BaseModel):
 def blank():
     return dict(enabled=False, strategy=strategies.CRASH_STRATEGY, sleeve_pct=15, signal=None,
                 crash=strategy_paper.new_crash(), applied_at=None, targets=None, events=[], error=None,
-                checked_at=None)
+                checked_at=None, written=None, managed={})
 
 
 # ---------------------------------------------------------------- storage
@@ -93,9 +97,27 @@ def current_weights(state):
     return weights
 
 
+def month_index(month):
+    year, number = month.split("-")
+    return int(year) * 12 + int(number)
+
+
+def with_exits(targets, managed, month):
+    """Targets plus 0% for symbols the strategy dropped recently. Returns (written, managed)."""
+    now = month_index(month)
+    managed = {s: m for s, m in managed.items() if now - month_index(m) < RETIRE_MONTHS}
+    managed.update({s: month for s in targets})
+    written = dict(targets)
+    for symbol in sorted(managed):
+        if len(written) >= 50:
+            break
+        written.setdefault(symbol, 0.0)
+    return written, managed
+
+
 def apply_targets(engine, targets):
     base, _ = rebalance.load(engine)
-    settings = RebalanceSettings(targets=targets, band_pct=0, max_plan_krw=base.max_plan_krw,
+    settings = RebalanceSettings(targets=targets, band_pct=LINK_BAND, max_plan_krw=base.max_plan_krw,
                                  kr_sell_tax_pct=base.kr_sell_tax_pct, keep_untargeted=True)
     rebalance.save_settings(engine, settings)
     return base.targets
@@ -112,7 +134,8 @@ def message(state, reason, targets, previous, base_url):
         lines.append(f"- {names.get(symbol, symbol)}: {pct:g}%{change}")
     for symbol in sorted(set(previous) - set(targets)):
         lines.append(f"- {names.get(symbol, symbol)}: 목표에서 빠짐 (이전 {previous[symbol]:g}%)")
-    lines.append("주문은 리밸런싱 화면에서 계획을 만들고 직접 승인해야 나갑니다.")
+    lines.append("전략 따라가기 자동 주문 위임이 있으면 다음 자동 실행 때 새 목표대로 주문합니다. "
+                 "없으면 리밸런싱 화면에서 계획을 만들고 직접 승인해야 주문이 나갑니다.")
     if base_url:
         lines.append(f"{base_url}/rebalance")
     return "\n".join(lines)
@@ -148,15 +171,19 @@ async def check(engine, now, run, notify=None, force=False):
     if state["signal"].get("names"):
         await run(rebalance.remember_names, engine, state["signal"]["names"])
     targets = sleeve_targets(current_weights(state), state["sleeve_pct"])
+    written, managed = with_exits(targets, state.get("managed") or {}, month)
     # Compare with what the account really targets now: someone may have changed it meanwhile.
     current, _ = await run(rebalance.load, engine)
-    if targets == current.targets and current.keep_untargeted and current.band_pct == 0 and not force:
+    if (written == current.targets and current.keep_untargeted and current.band_pct == LINK_BAND
+            and not force):
+        state.update(written=written, managed=managed)
         await run(store, engine, state)
         return None
-    previous = await run(apply_targets, engine, targets)
+    previous = await run(apply_targets, engine, written)
+    previous = {s: p for s, p in previous.items() if p}
     reason = " / ".join(reasons) or "연동 설정 변경"
     event = dict(at=now.isoformat(), reason=reason, targets=targets, escaped=state["crash"]["escaped"])
-    state.update(targets=targets, applied_at=now.isoformat())
+    state.update(targets=targets, written=written, managed=managed, applied_at=now.isoformat())
     state["events"] = ([event] + state["events"])[:EVENT_LIMIT]
     await run(store, engine, state)
     if notify:

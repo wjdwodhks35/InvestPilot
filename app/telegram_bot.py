@@ -212,7 +212,7 @@ async def rebalance_report(account, engine, now, base_url):
         return "토스 API가 연결되지 않았습니다. InvestPilot 설정에서 먼저 연결하세요."
     try:
         async with account["lock"]:
-            raw = await rebalance.read_account(broker, settings.targets)
+            raw = await rebalance.read_account(broker, [s for s, p in settings.targets.items() if p])
         plan = rebalance.analyze(raw, settings, now)
     except rebalance.PlanError as exc:
         return f"[리밸런싱] 미리보기를 만들지 못했습니다: {exc}\n{link}"

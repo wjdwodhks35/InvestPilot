@@ -96,7 +96,7 @@ def as_user(user_id):
     finally: current_user.reset(token)
 
 
-auto_rebalancer=rebalance_auto.AutoRebalancer(broker_accounts,lambda user_id: account_runtime.get(user_id)['engine'],as_user)
+auto_rebalancer=rebalance_auto.AutoRebalancer(broker_accounts,lambda user_id: account_runtime.get(user_id)['engine'],as_user,lambda text: notify_strategy_link(text))
 paper_rebalancer=paper_rebalance.PaperRebalancer(broker_accounts,lambda user_id: account_runtime.get(user_id)['engine'],as_user)
 strategy_paper_loop=strategy_paper.StrategyPaperLoop(broker_accounts,lambda user_id: account_runtime.get(user_id)['engine'],as_user)
 
@@ -320,7 +320,9 @@ async def rebalance_state(request: Request):
     names = await rebalance.names_for(broker, engine, symbols, asyncio.to_thread)
     return {"settings": settings.model_dump(), "server_enabled": real_orders.server_enabled(),
             "account_enabled": order_settings["enabled"], "plan": rebalance.view(plans[0] if plans else None),
-            "unresolved": pending, "auto": rebalance_auto.status(mandate, runs, settings, key, now), "names": names}
+            "unresolved": pending, "names": names,
+            "auto": rebalance_auto.status(mandate, runs, settings, key, now,
+                                          await asyncio.to_thread(rebalance_auto.load_link, engine))}
 
 
 @app.get("/api/rebalance/holdings")
@@ -384,10 +386,11 @@ async def resolve_rebalance_order(plan_id: str, order_id: str, resolution: rebal
 async def create_rebalance_mandate(data: rebalance_auto.MandateInput, request: Request):
     broker = broker_accounts.get(request_user(request))["broker"]
     settings, _ = await asyncio.to_thread(rebalance.load, engine)
+    link = await asyncio.to_thread(rebalance_auto.load_link, engine)
     try:
         key = rebalance.account_key(broker)
         return await asyncio.to_thread(rebalance_auto.create_mandate, engine, data, settings, key,
-                                       datetime.now(timezone.utc))
+                                       datetime.now(timezone.utc), link)
     except (real_orders.OrderRefused, rebalance.PlanError) as exc:
         raise HTTPException(409, str(exc)) from None
 
@@ -491,7 +494,7 @@ async def check_allocation(request: Request):
     broker = broker_accounts.get(request_user(request))["broker"]
     now = datetime.now(timezone.utc)
     try:
-        raw = await rebalance.read_account(broker, settings.targets)
+        raw = await rebalance.read_account(broker, [s for s, p in settings.targets.items() if p])
         plan = rebalance.analyze(raw, settings, now)
     except rebalance.PlanError as exc:
         raise HTTPException(409, str(exc)) from None

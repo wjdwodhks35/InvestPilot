@@ -330,7 +330,7 @@
         $("rb-auto-mandate").hidden = !m;
         if (m) {
             $("rb-auto-mandate").replaceChildren(el("h3", auto.active ? "현재 위임" : "지난 위임 (무효)"),
-                el("p", `허용 종목 ${m.allowlist.map(symbolLabel).join(", ")} · 1회 ${money(m.per_run_krw, "KRW")} · 하루 ${money(m.daily_krw, "KRW")}`
+                el("p", `${m.follow ? `전략 연동 따라가기 (${m.follow.name || m.follow.strategy}, 계좌의 ${m.follow.sleeve_pct}%) · 허용 종목 = 전략 목표 종목` : `허용 종목 ${m.allowlist.map(symbolLabel).join(", ")}`} · 1회 ${money(m.per_run_krw, "KRW")} · 하루 ${money(m.daily_krw, "KRW")}`
                     + ` · 최소 현금 ${money(m.min_cash_krw, "KRW")}, ${money(m.min_cash_usd, "USD")}`),
                 el("p", `${new Date(m.created_at).toLocaleString("ko-KR", {timeZone: "Asia/Seoul"})} 위임 · `
                     + `${new Date(m.expires_at).toLocaleString("ko-KR", {timeZone: "Asia/Seoul"})} 만료`
@@ -356,14 +356,23 @@
             return li;
         }));
     }
+    function followToggle() {
+        const follow = autoForm.elements.follow_link.checked;
+        $("rb-auto-allow-box").hidden = follow;
+        autoForm.elements.days.max = follow ? 365 : 30;
+        if (follow && autoForm.elements.days.valueAsNumber <= 30) autoForm.elements.days.value = 365;
+        if (!follow && autoForm.elements.days.valueAsNumber > 30) autoForm.elements.days.value = 30;
+    }
+    autoForm.elements.follow_link.addEventListener("change", followToggle);
     autoForm.addEventListener("submit", async event => {
         event.preventDefault();
-        const allowlist = [...autoForm.querySelectorAll("input[name=allow]:checked")].map(b => b.value);
-        if (!allowlist.length) { say("자동으로 사고팔 종목을 하나 이상 고르세요."); return; }
+        const follow_link = autoForm.elements.follow_link.checked;
+        const allowlist = follow_link ? [] : [...autoForm.querySelectorAll("input[name=allow]:checked")].map(b => b.value);
+        if (!follow_link && !allowlist.length) { say("자동으로 사고팔 종목을 하나 이상 고르세요."); return; }
         if (!confirm("저장된 목표 비중을 기준으로, 승인 없이 실제 주문을 보내는 자동 주문을 위임합니다. 계속할까요?")) return;
         try {
             await call("/api/rebalance/auto/mandate", "POST", {
-                allowlist, confirm: autoForm.elements.confirm.checked,
+                allowlist, follow_link, confirm: autoForm.elements.confirm.checked,
                 per_run_krw: autoForm.elements.per_run_krw.valueAsNumber, daily_krw: autoForm.elements.daily_krw.valueAsNumber,
                 min_cash_krw: autoForm.elements.min_cash_krw.valueAsNumber, min_cash_usd: autoForm.elements.min_cash_usd.valueAsNumber,
                 days: autoForm.elements.days.valueAsNumber,
