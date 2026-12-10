@@ -72,8 +72,9 @@
         box.append(el("p", a.summary, "muted"));
         if (a.error) box.append(el("p", `이번 신호: ${a.error}`));
         if (a.info?.breadth != null) box.append(el("p", `시장 폭(200일선 위 섹터 비율) ${(a.info.breadth * 100).toFixed(0)}%`));
+        if (a.crash) box.append(crashView(a.crash));
         if (a.targets) {
-            box.append(el("h3", "이번 달 목표 비중"));
+            box.append(el("h3", a.crash?.escaped ? "이번 달 목표 비중 (대피 전 기준)" : "이번 달 목표 비중"));
             const list = el("ul");
             for (const [symbol, w] of Object.entries(a.targets).sort((p, q) => q[1] - p[1]))
                 list.append(el("li", `${names[symbol] || symbol} (${symbol}) ${(w * 100).toFixed(1)}%`));
@@ -102,6 +103,25 @@
         return box;
     }
 
+    function crashView(crash) {
+        const box = el("div", null, "st-crash-box");
+        box.dataset.escaped = String(!!crash.escaped);
+        box.append(el("h3", crash.escaped ? "급락 대응: 대피 중" : "급락 대응: 정상"));
+        box.append(el("p", "매일 장중에 전날까지의 코스피를 점검합니다. 5거래일 동안 7% 넘게 빠지면 국내 위험자산(섹터 ETF, MSCI선진국)을 국고채로 옮기고, 코스피가 20일선 위로 돌아오면 목표 비중으로 되돌립니다. S&P500 절반은 그대로 둡니다.", "muted"));
+        if (crash.escaped && crash.reason) box.append(el("p", `${stamp.format(new Date(crash.since))}: ${crash.reason}`));
+        const n = crash.numbers || {};
+        if (crash.checked && n.close) box.append(el("p", `마지막 점검 ${crash.checked} · 코스피 ${won.format(n.close)} · 5거래일 ${(n.drop_5d * 100).toFixed(1)}% · 20일선 ${won.format(n.sma20)}`, "muted"));
+        else box.append(el("p", "아직 점검 전입니다.", "muted"));
+        if (crash.pending) box.append(el("p", "전환 주문은 다음 장중 실행 때 가상 체결합니다."));
+        if (crash.error) box.append(el("p", crash.error));
+        if (crash.events?.length) {
+            const list = el("ul");
+            for (const e of crash.events) list.append(el("li", `${stamp.format(new Date(e.at))} ${e.escaped ? "대피" : "복귀"}: ${e.reason}`));
+            box.append(list);
+        }
+        return box;
+    }
+
     function render(data) {
         const state = data.strategies;
         $("st-interval").textContent = data.interval_minutes;
@@ -124,6 +144,11 @@
             const tr = el("tr");
             const name = el("td"); name.append(el("strong", a.name));
             name.append(el("small", a.last_rebalanced_at ? `마지막 리밸런싱 ${stamp.format(new Date(a.last_rebalanced_at))}` : "첫 리밸런싱 전"));
+            if (a.crash) {
+                const status = el("small", a.crash.escaped ? `급락 대피 중 (${stamp.format(new Date(a.crash.since))}부터)` : "급락 규칙: 정상", "st-crash");
+                status.dataset.escaped = String(!!a.crash.escaped);
+                name.append(status);
+            }
             const cells = [["평가금액", p ? krw(p.nav) : krw(state.start_krw)], ["수익률", signed(p?.return_pct)],
                 ["코스피", signed(p?.kospi_return_pct)], ["S&P500", signed(p?.sp500_return_pct)],
                 ["최대 낙폭", signed(p?.max_drawdown_pct)], ["체결 / 비용", p ? `${p.trades}건 / ${krw(p.cost_krw)}` : "—"]];

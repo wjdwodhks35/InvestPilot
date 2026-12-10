@@ -67,9 +67,15 @@ def new_account(start_krw, now):
                 last_rebalanced_at=None, month_done=None, trades=[], runs=[], history=[])
 
 
+def new_crash():
+    return dict(escaped=False, since=None, reason=None, checked=None, numbers={}, error=None, events=[],
+                pending=False)
+
+
 def start(engine, data, now):
     state = dict(id=uuid.uuid4().hex, started_at=now.isoformat(), start_krw=data.start_krw, auto=data.auto,
                  signal=None, accounts={key: new_account(data.start_krw, now) for key in strategies.STRATEGIES})
+    state["accounts"][strategies.CRASH_STRATEGY]["crash"] = new_crash()
     return store(engine, state)
 
 
@@ -115,6 +121,45 @@ async def compute_signal(now, progress=lambda message: None):
     return dict(month=today.strftime("%Y-%m"), date=today.isoformat(), computed_at=now.isoformat(),
                 weights={k: {s: round(w, 6) for s, w in v.items()} for k, v in weights.items()},
                 info=info, errors=errors, names=names, kospi=kospi[-1] if kospi else None)
+
+
+# ---------------------------------------------------------------- crash rule
+
+async def kospi_closes(now):
+    """KOSPI closes up to the previous session (Naver)."""
+    before = now.astimezone(KST).strftime("%Y%m%d")
+    async with httpx.AsyncClient() as client:
+        _, bars = await make_naver(client).candles("KOSPI", 40, before)
+    return strategies.closes(bars)
+
+
+async def update_crash(state, now):
+    """Daily check of the crash rule for the balanced + S&P500 account. Returns True when it switched."""
+    account = state["accounts"][strategies.CRASH_STRATEGY]
+    crash = account.setdefault("crash", new_crash())
+    today = now.astimezone(KST).date().isoformat()
+    if crash["checked"] == today:
+        return False
+    try:
+        closes = await kospi_closes(now)
+    except (httpx.HTTPError, ValueError, KeyError):
+        crash["error"] = "코스피 가격을 받지 못해 오늘 급락 점검을 못 했습니다."
+        return False
+    escaped, reason, numbers = strategies.crash_check(closes, crash["escaped"])
+    crash.update(checked=today, numbers=numbers, error=None)
+    if escaped == crash["escaped"]:
+        return False
+    # pending: the switch still has to be traded (cleared by a rebalance inside market hours)
+    crash.update(escaped=escaped, since=now.isoformat(), reason=reason, pending=True)
+    crash["events"] = ([dict(at=now.isoformat(), escaped=escaped, reason=reason)] + crash["events"])[:20]
+    return True
+
+
+def weights_for(key, account, signal):
+    weights = signal["weights"][key]
+    if key == strategies.CRASH_STRATEGY and (account.get("crash") or {}).get("escaped"):
+        return strategies.escape(weights)
+    return weights
 
 
 # ---------------------------------------------------------------- valuation
@@ -184,6 +229,8 @@ async def rebalance_account(broker, account, weights, names, now, kospi, tax_pct
     if not any(r == "장 운영 시간이 아님" for _, r in skipped):
         account["last_rebalanced_at"] = now.isoformat()
         account["month_done"] = now.astimezone(KST).strftime("%Y-%m")
+        if account.get("crash"):
+            account["crash"]["pending"] = False
     mark(account, market, now, kospi)
     account["trades"] = (entry["trades"][::-1] + account["trades"])[:paper.TRADE_LIMIT]
     entry["trades"] = [dict(symbol=t["symbol"], name=t["name"], side=t["side"], quantity=t["quantity"],
@@ -201,13 +248,15 @@ async def run_all(broker, engine, now, run, trigger="manual", progress=lambda me
     signal = state.get("signal")
     if signal is None or signal["date"] != today:
         signal = await compute_signal(now, progress)
+    await update_crash(state, now)
     base, _ = await run(rebalance.load, engine)
     kospi = await kospi_now() or signal.get("kospi")
     month = now.astimezone(KST).strftime("%Y-%m")
     results = {}
     for key in strategies.STRATEGIES:
         account = state["accounts"][key]
-        if trigger == "schedule" and account.get("month_done") == month:
+        crash_switch = key == strategies.CRASH_STRATEGY and (account.get("crash") or {}).get("pending")
+        if trigger == "schedule" and account.get("month_done") == month and not crash_switch:
             continue
         progress(f"{strategies.STRATEGIES[key]['name']} 모의 체결 중")
         if key not in signal["weights"]:
@@ -217,8 +266,10 @@ async def run_all(broker, engine, now, run, trigger="manual", progress=lambda me
             results[key] = entry
             continue
         try:
-            results[key] = await rebalance_account(broker, account, signal["weights"][key], signal["names"], now,
-                                                   kospi, base.kr_sell_tax_pct)
+            results[key] = await rebalance_account(broker, account, weights_for(key, account, signal),
+                                                   signal["names"], now, kospi, base.kr_sell_tax_pct)
+            if crash_switch:
+                results[key]["reason"] = account["crash"]["reason"]
         except rebalance.PlanError as exc:
             entry = dict(id=uuid.uuid4().hex, at=now.isoformat(), outcome="skipped", reason=str(exc),
                          trades=[], skipped=[])
@@ -227,6 +278,24 @@ async def run_all(broker, engine, now, run, trigger="manual", progress=lambda me
     state["signal"] = signal
     await run(store, engine, state, state["id"])
     return results
+
+
+async def crash_daily(broker, engine, now, run):
+    """Loop step after the month's rebalance: check the crash rule and move that account if it switched."""
+    state = await run(load, engine)
+    if state is None or not state.get("signal"):
+        return None
+    await update_crash(state, now)
+    key = strategies.CRASH_STRATEGY
+    account = state["accounts"][key]
+    if not account["crash"].get("pending"):
+        return await run(store, engine, state, state["id"])   # keeps the check date and numbers
+    if key in state["signal"]["weights"]:
+        base, _ = await run(rebalance.load, engine)
+        entry = await rebalance_account(broker, account, weights_for(key, account, state["signal"]),
+                                        state["signal"]["names"], now, await kospi_now(), base.kr_sell_tax_pct)
+        entry["reason"] = account["crash"]["reason"]
+    return await run(store, engine, state, state["id"])
 
 
 async def refresh(broker, engine, now, run):
@@ -298,7 +367,7 @@ def view(state, signal_only=False):
                              trades=account["trades"][:30],
                              targets=(signal or {}).get("weights", {}).get(key),
                              info=(signal or {}).get("info", {}).get(key),
-                             error=(signal or {}).get("errors", {}).get(key))
+                             error=(signal or {}).get("errors", {}).get(key), crash=account.get("crash"))
     return dict(id=state["id"], started_at=state["started_at"], start_krw=state["start_krw"], auto=state["auto"],
                 signal=dict(date=signal["date"], computed_at=signal["computed_at"], names=signal["names"])
                 if signal else None, accounts=accounts)
@@ -326,6 +395,7 @@ class StrategyPaperLoop:
                     if due(state, now):
                         await run_all(broker, engine, now, asyncio.to_thread, trigger="schedule")
                     elif rebalance.market_open("KR", now, False):
+                        await crash_daily(broker, engine, now, asyncio.to_thread)
                         await refresh(broker, engine, now, asyncio.to_thread)
             except asyncio.CancelledError:
                 raise

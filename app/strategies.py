@@ -27,7 +27,7 @@ MAX_DEBT = 200
 
 STRATEGIES = {
     "balanced_sp500": {"name": "균형형 50 + S&P500 50",
-                       "summary": "균형형 절반, TIGER 미국S&P500(환노출) 절반. 백테스트 연 14.9%, 최대 낙폭 -22% (2017~2026)."},
+                       "summary": "균형형 절반, TIGER 미국S&P500(환노출) 절반, 급락 대응 규칙 포함. 백테스트 연 13.7%, 최대 낙폭 -17% (규칙 없이 14.9%, -22%, 2017~2026)."},
     "balanced": {"name": "균형형",
                  "summary": "섹터 모멘텀 상위 5 70% + MSCI선진국 30%, 시장 폭만큼만 투자하고 나머지는 국고채. 백테스트 연 13.0%, -23% (2016~2026)."},
     "sector_value": {"name": "섹터 50 / 가치+퀄리티 50",
@@ -148,3 +148,40 @@ def sector_value(history, picks):
 def targets(weights):
     """Fractions -> rebalancing target percentages (floored to 0.01 so the sum never passes 100)."""
     return {s: int(w * 10000) / 100 for s, w in weights.items() if w >= 0.0001}
+
+
+# ---------------------------------------------------------------- crash rule (balanced 50 + S&P500 50 only)
+
+CRASH_STRATEGY = "balanced_sp500"
+CRASH_DROP = -0.07     # KOSPI 5-session return at or below this -> escape
+CRASH_DAYS = 5
+RECOVER_SMA = 20       # back when KOSPI closes above its 20-day average
+SAFE = {BOND}
+
+
+def crash_check(kospi, escaped):
+    """C1 from the backtest, on closes up to the previous session (trade the next open).
+
+    Returns (escaped, reason, numbers). Escape: 5-session KOSPI return <= -7%.
+    Return: KOSPI close above its 20-day average."""
+    if len(kospi) < max(CRASH_DAYS, RECOVER_SMA) + 1:
+        return escaped, None, {}
+    drop = kospi[-1] / kospi[-1 - CRASH_DAYS] - 1
+    sma = sum(kospi[-RECOVER_SMA:]) / RECOVER_SMA
+    numbers = dict(close=kospi[-1], drop_5d=round(drop, 4), sma20=round(sma, 2))
+    if not escaped and drop <= CRASH_DROP:
+        return True, f"코스피가 5거래일 동안 {drop * 100:.1f}% 하락해 국내 위험자산을 국고채로 옮깁니다.", numbers
+    if escaped and kospi[-1] > sma:
+        return False, f"코스피 종가 {kospi[-1]:,.2f}가 20일선 {sma:,.2f} 위로 돌아와 목표 비중으로 복귀합니다.", numbers
+    return escaped, None, numbers
+
+
+def escape(weights):
+    """Move the domestic risk part (sector ETFs, MSCI World) to the bond ETF; S&P500 stays.
+
+    In the backtest the rule ran on the domestic balanced half only (S&P500 had weekly data)."""
+    out = {}
+    for symbol, weight in weights.items():
+        key = symbol if symbol in SAFE or symbol == SP500 else BOND
+        out[key] = out.get(key, 0) + weight
+    return out
