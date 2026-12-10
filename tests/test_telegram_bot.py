@@ -68,7 +68,9 @@ class FakeBroker:
             return {"baseCurrency": "USD", "quoteCurrency": "KRW", "rate": "1400",
                     "validFrom": (NOW - timedelta(hours=1)).isoformat(), "validUntil": (NOW + timedelta(days=1)).isoformat()}
         if path == "/api/v1/prices":
-            return [{"symbol": "000660", "currency": "KRW", "lastPrice": "180000"}]
+            prices = {"005930": "70000", "000660": "180000"}
+            return [{"symbol": code, "currency": "KRW", "lastPrice": prices[code], "timestamp": NOW.isoformat()}
+                    for code in params["symbols"].split(",") if code in prices]
         raise AssertionError(path)
 
 
@@ -376,3 +378,15 @@ def test_price_alert_keeps_rules_and_adds_price_basis_and_time():
     live = datetime(2026, 12, 10, 10, 3, tzinfo=KST)
     [(_, text)] = alerts.evaluate([row], {"005930": {"exit": 69000}}, {"005930": 69500}, 2, {"005930": live})
     assert "근거: 직접 설정" in text and "시세 시각: 12/10 10:03" in text
+
+
+def test_candidates_from_krx_flow_scan_show_flow_basis(tmp_path, monkeypatch):
+    engine = Engine(tmp_path / "p.db")
+    row = candidate("111111", "수급후보", 10200)
+    row["flow"] = {"buy_days5": 4, "net20": 123.4, "value_change_pct": 35.0, "score": 1.8}
+    broker = FakeBroker(engine, [row], scan={"pool": 15, "ranked": 12, "eligible": 10, "no_level": 0, "passed": 1})
+    broker.watch_data["candidate_source"] = "flow"
+    bot, *_ = make_bot(tmp_path, monkeypatch, broker)
+    text = answer(bot, "candidates")
+    assert "KRX 일별 거래대금 + 한국투자증권 외국인·기관 수급 상위 12개" in text
+    assert "수급: 외국인·기관 5일 중 4일 순매수 · 20일 +123.4억 · 거래대금 +35%" in text

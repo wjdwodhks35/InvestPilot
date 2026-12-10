@@ -1,6 +1,6 @@
 import os
 import asyncio
-from contextlib import asynccontextmanager, AsyncExitStack
+from contextlib import asynccontextmanager, contextmanager, AsyncExitStack
 from datetime import datetime, timezone
 from dotenv import load_dotenv
 load_dotenv()
@@ -25,10 +25,12 @@ from app.live_watch import WatchRule, save_rule
 from app.alerts import AlertMonitor
 from app.telegram_settings import SECRET_NAME as TELEGRAM_SECRET, create_telegram_router
 from app.telegram_bot import TelegramBot
+from app.market_data_settings import SECRET_NAME as MARKET_DATA_SECRET, create_market_data_router
+from app.market_flow import scanner as flow_scanner
 from app.dashboard_signals import MOVE_PERCENT, dashboard_signals
 from app.watch_market import (WATCH_REFRESH_SECONDS, holding_assessment, refresh_watch, refresh_watch_if_due, timestamp,
                                watch_holdings_current)
-from app import real_orders, rebalance
+from app import real_orders, rebalance, rebalance_auto
 import httpx
 
 @asynccontextmanager
@@ -44,6 +46,7 @@ async def lifespan(app):
 async def web_lifespan(app):
     tasks=[asyncio.create_task(ai_experiment.loop(ai_snapshot)),asyncio.create_task(alert_monitor.loop()),
            asyncio.create_task(telegram_bot.loop())]
+    if rebalance_auto.server_enabled(): tasks.append(asyncio.create_task(auto_rebalancer.loop()))
     if collector.enabled: tasks.append(asyncio.create_task(collector.loop()))
     elif news_service.feeds: tasks.append(asyncio.create_task(news_service.loop()))
     try:
@@ -82,6 +85,10 @@ try:
 except ValueError:
     saved_telegram=None
 alert_monitor=AlertMonitor(broker_accounts,saved_telegram)
+try:
+    flow_scanner.configure(settings_store.load_secret(MARKET_DATA_SECRET))
+except ValueError:
+    pass
 async def restart_broker(config):
     await broker_accounts.restart('owner',config)
 
@@ -89,6 +96,7 @@ app.include_router(create_settings_router(settings_store,broker,broker_settings_
 # Read-only commands on the alert bot; its engine is the owner's (update claims live there).
 telegram_bot=TelegramBot(alert_monitor,broker_accounts,lambda: broker_accounts.get('owner')['broker'].engine)
 app.include_router(create_telegram_router(settings_store,alert_monitor,telegram_bot))
+app.include_router(create_market_data_router(settings_store,flow_scanner))
 ai_wallet=Wallet(os.environ.get('INVESTPILOT_AI_DB','data/ai-paper.db'))
 ai_experiment=OllamaExperiment(ai_wallet)
 from app.account_runtime import AccountRuntime, Scoped, current_user
@@ -97,6 +105,16 @@ engine=Scoped(account_runtime,'engine')
 ai_wallet=Scoped(account_runtime,'wallet')
 ai_experiment=Scoped(account_runtime,'experiment')
 broker_accounts.engine_for=lambda user_id: account_runtime.get(user_id)['engine']
+
+
+@contextmanager
+def as_user(user_id):
+    token=current_user.set(user_id)
+    try: yield
+    finally: current_user.reset(token)
+
+
+auto_rebalancer=rebalance_auto.AutoRebalancer(broker_accounts,lambda user_id: account_runtime.get(user_id)['engine'],as_user)
 
 @app.middleware('http')
 async def account_scope(request:Request,call_next):
@@ -360,11 +378,21 @@ def rebalance_page():
 
 
 @app.get("/api/rebalance")
-async def rebalance_state():
+async def rebalance_state(request: Request):
     settings, plans = await asyncio.to_thread(rebalance.load, engine)
     order_settings, _ = await asyncio.to_thread(real_orders.load, engine)
+    mandate, runs = await asyncio.to_thread(rebalance_auto.load, engine)
+    broker = broker_accounts.get(request_user(request))["broker"]
+    try:
+        key = rebalance.account_key(broker)
+    except rebalance.PlanError:
+        key = None
+    now = datetime.now(timezone.utc)
+    pending = [dict(plan_id=p["id"], **rebalance.view({**p, "orders": [o]})["orders"][0])
+               for p, o in rebalance.unresolved_orders(plans, key)]
     return {"settings": settings.model_dump(), "server_enabled": real_orders.server_enabled(),
-            "account_enabled": order_settings["enabled"], "plan": rebalance.view(plans[0] if plans else None)}
+            "account_enabled": order_settings["enabled"], "plan": rebalance.view(plans[0] if plans else None),
+            "unresolved": pending, "auto": rebalance_auto.status(mandate, runs, settings, key, now)}
 
 
 @app.put("/api/rebalance/settings")
@@ -382,6 +410,57 @@ async def rebalance_call(request, action, *args):
         raise HTTPException(409, str(exc)) from None
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         raise HTTPException(502, "토스에서 계좌·주문 정보를 확인하지 못했습니다. 연결 설정과 허용 IP를 확인하세요.") from None
+
+
+@app.post("/api/rebalance/reconcile")
+async def reconcile_rebalance(request: Request):
+    """Read-only against Toss: match unknown outcomes with order history and holdings."""
+    now = datetime.now(timezone.utc)
+    account = broker_accounts.get(request_user(request))
+    try:
+        async with account["lock"]:
+            summary = await rebalance.reconcile(account["broker"], engine, now, asyncio.to_thread)
+    except (real_orders.OrderRefused, rebalance.PlanError) as exc:
+        raise HTTPException(409, str(exc)) from None
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        raise HTTPException(502, "토스에서 주문 내역을 확인하지 못했습니다.") from None
+    return {"summary": summary or ["결과를 모르는 주문이 없습니다."]}
+
+
+@app.post("/api/rebalance/{plan_id}/orders/{order_id}/resolve")
+async def resolve_rebalance_order(plan_id: str, order_id: str, resolution: rebalance.Resolution):
+    try:
+        plan = await asyncio.to_thread(rebalance.resolve, engine, plan_id, order_id, resolution,
+                                       datetime.now(timezone.utc))
+    except real_orders.OrderRefused as exc:
+        raise HTTPException(409, str(exc)) from None
+    return rebalance.view(plan)
+
+
+@app.post("/api/rebalance/auto/mandate")
+async def create_rebalance_mandate(data: rebalance_auto.MandateInput, request: Request):
+    broker = broker_accounts.get(request_user(request))["broker"]
+    settings, _ = await asyncio.to_thread(rebalance.load, engine)
+    try:
+        key = rebalance.account_key(broker)
+        return await asyncio.to_thread(rebalance_auto.create_mandate, engine, data, settings, key,
+                                       datetime.now(timezone.utc))
+    except (real_orders.OrderRefused, rebalance.PlanError) as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+@app.post("/api/rebalance/auto/stop")
+async def stop_rebalance_auto():
+    return await asyncio.to_thread(rebalance_auto.stop, engine, datetime.now(timezone.utc))
+
+
+@app.post("/api/rebalance/auto/run")
+async def run_rebalance_auto(request: Request):
+    """Same path as the scheduled run; refuses unless every switch and the mandate allow it."""
+    account = broker_accounts.get(request_user(request))
+    async with account["lock"]:
+        return await rebalance_auto.run_once(account["broker"], engine, datetime.now(timezone.utc),
+                                             asyncio.to_thread, trigger="manual")
 
 
 @app.post("/api/rebalance/plan")

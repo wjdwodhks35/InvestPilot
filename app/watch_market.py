@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from app import market_flow
 from app.live_watch import KST
 from app.portfolio import amount
 
@@ -20,6 +21,7 @@ CANDLE_TTL = timedelta(minutes=20)
 WATCH_REFRESH_SECONDS = 120
 HOLDING_EXIT_BUFFER = 0.02
 HOLDING_EXTENDED_DISTANCE = 10
+FLOW_FALLBACK = "수급 데이터를 아직 받지 못해 거래대금 상위 종목에서 후보를 찾았습니다."
 
 
 def market_symbol(symbol, currency):
@@ -145,6 +147,9 @@ def holding_assessment(row, now, *, holdings_current):
         return result("risk", "20일선 아래에 있고 최근 20거래일 수익률도 음수입니다.")
     if exit_price and (price - exit_price) / exit_price <= HOLDING_EXIT_BUFFER:
         return result("caution", "조회 가격이 저장한 매도 검토 기준가보다 2% 이내로 높습니다.")
+    flow = row.get("flow")
+    if flow and flow["sell_streak"] >= market_flow.SELL_STREAK and distance < 0:
+        return result("caution", f"외국인·기관이 {flow['sell_streak']}거래일 연속 순매도했고 20일선 아래입니다.")
     if distance >= HOLDING_EXTENDED_DISTANCE:
         return result("caution", "20일선보다 10% 이상 높아 단기 되돌림을 살펴볼 구간입니다.")
     if distance > 0 and trend > 0:
@@ -206,25 +211,35 @@ def select_candidates(rows, now):
             if 0 < lower <= upper:
                 row["buy_review_range"] = {"lower": lower, "upper": upper}
             row["selection_reason"] = f"20일선 위 0~{CANDIDATE_MAX_DISTANCE}% · 최근 20거래일 상승"
+            if row.get("flow"):
+                row["selection_reason"] = market_flow.flow_reason(row["flow"]) + " · " + row["selection_reason"]
             qualified.append(row)
-    qualified.sort(key=lambda row: (-row["level"]["return20"], row["symbol"]))
+    # Flow candidates come pre-ranked by foreign + institution buying and trading value growth.
+    qualified.sort(key=lambda row: (-(row.get("flow") or {}).get("score", 0), -row["level"]["return20"], row["symbol"]))
     return qualified[:CANDIDATE_COUNT]
 
 
-async def refresh_watch(broker, now):
+async def refresh_watch(broker, now, flow=None):
     errors = {}
+    flow = market_flow.scanner if flow is None else flow
     async with httpx.AsyncClient(timeout=8, trust_env=False) as client:
         async def read(path, *, account=False, params=None):
             return await broker.read(path, account=account, client=client, params=params)
 
-        # Failures are isolated: a watch scan can run even if account permissions are missing.
-        holdings, ranking = await asyncio.gather(
-            read("/api/v1/holdings", account=True),
-            read("/api/v1/rankings", params={
+        flow_pool = flow.candidates(now)
+
+        async def ranking_request():
+            if flow_pool is not None:
+                return {"rankedAt": now.isoformat(), "rankings": [
+                    {"symbol": row["symbol"], "currency": "KRW"} for row in flow_pool]}
+            return await read("/api/v1/rankings", params={
                 "type": "MARKET_TRADING_AMOUNT", "marketCountry": "KR", "duration": "1d",
                 "count": CANDIDATE_POOL, "excludeInvestmentCaution": "true",
-            }),
-            return_exceptions=True,
+            })
+
+        # Failures are isolated: a watch scan can run even if account permissions are missing.
+        holdings, ranking = await asyncio.gather(
+            read("/api/v1/holdings", account=True), ranking_request(), return_exceptions=True,
         )
         if isinstance(holdings, Exception):
             errors["holdings"] = "보유종목 조회 실패 · 마지막 확인 내용이 있으면 표시합니다."
@@ -233,6 +248,9 @@ async def refresh_watch(broker, now):
             broker.holdings = holdings
             broker.watch_holdings_at = now.isoformat()
         positions = holdings_rows(holdings)
+        flow.poll(now, [code for code, item in positions.items() if item["currency"] == "KRW"])
+        if flow_pool is None and flow.configured() and flow.error:
+            errors["flow"] = FLOW_FALLBACK
         pool = {}
         ranked = None
         if isinstance(ranking, Exception):
@@ -306,9 +324,14 @@ async def refresh_watch(broker, now):
         except TimeoutError:
             errors["levels"] = "일부 종목의 일봉 조회가 지연됐습니다. 다음 갱신 때 이어서 조회합니다."
 
+    flows = {row["symbol"]: row["flow"] for row in flow_pool or []}
+
     def make(row, group):
         symbol = row["symbol"]
-        return watch_row(row, group, quotes.get(symbol, {}), broker.watch_candles.get(symbol, (None, None))[1], now)
+        made = watch_row(row, group, quotes.get(symbol, {}), broker.watch_candles.get(symbol, (None, None))[1], now)
+        made["flow"] = flows.get(symbol) if group == "candidate" else (
+            flow.flow(symbol, now) if made["currency"] == "KRW" else None)
+        return made
 
     rows = [make(row, "holding") for row in positions.values()]
     for row in rows:
@@ -327,6 +350,7 @@ async def refresh_watch(broker, now):
         # Scan coverage for the Telegram candidate report: ranked rows, eligible stocks, missing daily bars.
         "scan": {"pool": CANDIDATE_POOL, "ranked": ranked, "eligible": len(pool_rows),
                  "no_level": sum(1 for row in pool_rows if not row["level"]), "passed": len(selected)},
+        "candidate_source": "flow" if flow_pool is not None else "ranking",
     }
     return broker.watch_data
 

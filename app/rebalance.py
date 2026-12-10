@@ -9,6 +9,7 @@ while the server switch (INVESTPILOT_REAL_ORDERS) and the account's real-order s
 from app.real_orders are both on. Research, AI lab and paper engines must not import it.
 """
 
+import hashlib
 import re
 import uuid
 from datetime import datetime, timedelta
@@ -29,6 +30,13 @@ UNKNOWN_RETRY_WINDOW = timedelta(minutes=9)
 SYMBOL = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,11}$")
 OPEN_STATUSES = real_orders.OPEN_STATUSES
 RETRYABLE = {"planned", "unknown", "waiting_cash"}
+# Sent with no answer, or claimed and never finished: the order may exist at Toss.
+UNRESOLVED = {"unknown", "submitting"}
+# Never reached Toss as an order (or Toss refused it): the account did not change.
+NOT_SENT = {"planned", "price_moved", "stale_quote", "waiting_cash", "refused", "not_sent_confirmed", "skipped",
+            "held"}
+STALE_SECONDS = 60
+RECONCILE_AFTER = timedelta(minutes=10)
 ZERO = Decimal(0)
 
 
@@ -93,8 +101,11 @@ def save_settings(engine, settings):
 def store_plan(engine, plan):
     with engine.db() as connection:
         connection.execute("BEGIN IMMEDIATE")
-        plans = read_setting(connection, PLANS_KEY, [])
-        write_setting(connection, PLANS_KEY, [plan, *plans][:PLAN_LIMIT])
+        plans = [plan, *read_setting(connection, PLANS_KEY, [])]
+        # Never drop a plan whose order outcome is still unknown: it is what keeps new orders stopped.
+        kept = plans[:PLAN_LIMIT] + [p for p in plans[PLAN_LIMIT:]
+                                     if any(o["status"] in UNRESOLVED for o in p.get("orders", []))]
+        write_setting(connection, PLANS_KEY, kept)
     return plan
 
 
@@ -118,6 +129,39 @@ def update_order(engine, plan_id, order_id, fields):
                 order.update(fields)
         return plan
     return update_plan(engine, plan_id, change)
+
+
+# ---------------------------------------------------------------- account binding
+
+def account_key(broker):
+    """Stable, non-reversible tag of the Toss account a plan was built for."""
+    account = str(getattr(broker, "account", "") or "")
+    if not account:
+        raise PlanError("토스 계좌(accountSeq)가 설정되지 않았습니다.")
+    return hashlib.sha256(("investpilot-account:" + account).encode()).hexdigest()[:20]
+
+
+def same_account(plan, broker):
+    if plan.get("account_key") != account_key(broker):
+        raise real_orders.OrderRefused("이 계획을 만든 토스 계좌와 지금 연결된 계좌가 다릅니다. 새 계획을 만드세요.")
+
+
+def unresolved_orders(plans, account=None):
+    """Orders whose outcome at Toss is unknown, newest plan first."""
+    return [(plan, order) for plan in plans for order in plan.get("orders", [])
+            if order["status"] in UNRESOLVED and (account is None or plan.get("account_key") == account)]
+
+
+def quote_fresh(quote, now):
+    """True when a /prices row carries a timestamp no older than STALE_SECONDS."""
+    try:
+        stamp = datetime.fromisoformat(str(quote["timestamp"]).replace("Z", "+00:00"))
+    except (KeyError, TypeError, ValueError):
+        return False
+    if not stamp.tzinfo:
+        return False
+    age = (now - stamp).total_seconds()
+    return -5 <= age <= STALE_SECONDS
 
 
 # ---------------------------------------------------------------- numbers
@@ -208,6 +252,10 @@ def analyze(raw, settings, now):
         rows[symbol] = dict(symbol=symbol, name=item.get("name") or symbol, currency=item.get("currency"),
                             quantity=dec(item.get("quantity")) or ZERO, price=dec(item.get("lastPrice")))
     quotes = {q.get("symbol"): q for q in raw.get("quotes") or []}
+    for symbol, row in rows.items():
+        quote = quotes.get(symbol) or {}
+        if quote.get("currency") == row["currency"] and dec(quote.get("lastPrice")):
+            row["price"] = dec(quote.get("lastPrice"))
     for symbol in settings.targets:
         if symbol not in rows:
             quote = quotes.get(symbol) or {}
@@ -255,6 +303,8 @@ def analyze(raw, settings, now):
                 quantity = min(quantity, int(row["quantity"]))
             if row["symbol"] in open_symbols:
                 note = "미체결 주문이 있어 이번 계획에서 제외했습니다."
+            elif not quote_fresh(quotes.get(row["symbol"]) or {}, now):
+                note = f"시세 시각이 없거나 {STALE_SECONDS}초보다 오래되어 이번 계획에서 제외했습니다."
             elif quantity < 1:
                 note = "차이가 1주 가격보다 작아 주문하지 않습니다."
             else:
@@ -355,18 +405,21 @@ async def read_account(broker, symbols):
     open_orders = (await broker.read("/api/v1/orders", account=True, params={"status": "OPEN"}))["orders"]
     commissions = await broker.read("/api/v1/commissions", account=True)
     fx = await broker.read("/api/v1/exchange-rate", params={"baseCurrency": "USD", "quoteCurrency": "KRW"})
-    held = {item.get("symbol") for item in holdings.get("items", [])}
-    missing = sorted(set(symbols) - held)
-    quotes = await broker.read("/api/v1/prices", params={"symbols": ",".join(missing)}) if missing else []
+    # Fresh quotes (with their timestamps) for every symbol, held or targeted.
+    wanted = sorted({item.get("symbol") for item in holdings.get("items", [])} | set(symbols))
+    quotes = []
+    for start in range(0, len(wanted), 200):
+        quotes += await broker.read("/api/v1/prices", params={"symbols": ",".join(wanted[start:start + 200])})
     return dict(holdings=holdings, cash=cash, open_orders=open_orders, commissions=commissions, fx=fx, quotes=quotes)
 
 
-async def create_plan(broker, engine, now, run):
+async def create_plan(broker, engine, now, run, source="manual"):
+    key = account_key(broker)
     settings, _ = await run(load, engine)
     raw = await read_account(broker, settings.targets)
     plan = analyze(raw, settings, now)
     plan.update(id=uuid.uuid4().hex, created_at=now.isoformat(), expires_at=(now + PLAN_TTL).isoformat(),
-                status="preview", settings=settings.model_dump())
+                status="preview", settings=settings.model_dump(), account_key=key, source=source)
     # Keep the plan-time balance so fills can be applied to it later.
     plan["basis"] = dict(
         cash={cur: plan["cash"][cur] for cur in ("KRW", "USD")},
@@ -378,7 +431,7 @@ async def create_plan(broker, engine, now, run):
 
 # ---------------------------------------------------------------- approval
 
-def check_approval(plan, approval, settings, order_settings, now, us_open):
+def check_approval(plan, approval, settings, order_settings, now, us_open, plans=()):
     if not real_orders.server_enabled():
         raise real_orders.OrderRefused("서버에서 실주문이 꺼져 있습니다.")
     if not order_settings["enabled"]:
@@ -388,6 +441,11 @@ def check_approval(plan, approval, settings, order_settings, now, us_open):
     orders = {o["id"]: o for o in plan["orders"]}
     if len({p.id for p in approval.orders}) != len(approval.orders):
         raise real_orders.OrderRefused("같은 주문을 두 번 고를 수 없습니다.")
+    picked = {p.id for p in approval.orders}
+    pending = [o for _, o in unresolved_orders(plans, plan.get("account_key")) if o["id"] not in picked]
+    if pending:
+        raise real_orders.OrderRefused(
+            f"결과를 모르는 주문({pending[0]['name']})이 있어 새 주문을 멈췄습니다. 주문 내역 확인(대사)을 먼저 하세요.")
     created = datetime.fromisoformat(plan["created_at"])
     gross = ZERO
     rate = Decimal(plan["fx"]["rate"]) if plan.get("fx") else None
@@ -425,14 +483,21 @@ async def approve(broker, engine, plan_id, approval, now, run):
     plan = next((p for p in plans if p["id"] == plan_id), None)
     if plan is None:
         raise real_orders.OrderRefused("리밸런싱 계획을 찾을 수 없습니다.")
+    same_account(plan, broker)
     markets = {o["market"] for o in plan["orders"] if o["id"] in {p.id for p in approval.orders}}
     us_open = us_regular_open(await broker.read("/api/v1/market-calendar/US"), now) if "US" in markets else False
-    check_approval(plan, approval, settings, order_settings, now, us_open)
+    check_approval(plan, approval, settings, order_settings, now, us_open, plans)
+    return await execute(broker, engine, plan_id, approval, settings, order_settings, now, us_open, run)
+
+
+async def execute(broker, engine, plan_id, approval, settings, order_settings, now, us_open, run):
+    """Claim the picked orders under the write lock, then send sells first and buys after."""
     picks = {p.id: p.quantity for p in approval.orders}
 
     def claim(stored):
-        # Re-check under the write lock so a double click cannot send twice.
-        check_approval(stored, approval, settings, order_settings, now, us_open)
+        # Re-check under the write lock so a double click (or a parallel auto run) cannot send twice.
+        _, latest = load(engine)
+        check_approval(stored, approval, settings, order_settings, now, us_open, latest)
         for order in stored["orders"]:
             if order["id"] in picks:
                 order.update(status="submitting", approved_quantity=picks[order["id"]],
@@ -442,16 +507,27 @@ async def approve(broker, engine, plan_id, approval, now, run):
 
     plan = await run(update_plan, engine, plan_id, claim)
     chosen = sorted((o for o in plan["orders"] if o["id"] in picks), key=lambda o: o["side"] != "SELL")
+    uncertain = False
     for order in chosen:
-        fields = await send_one(broker, order)
+        if uncertain:
+            # Never stack new orders on top of one whose outcome is unknown.
+            fields = dict(status="held", error="앞 주문의 결과를 몰라 보내지 않았습니다. 대사 후 새 계획으로 다시 하세요.")
+        else:
+            fields = await send_one(broker, order, now)
+            uncertain = fields["status"] in UNRESOLVED
         plan = await run(update_order, engine, plan_id, order["id"], fields)
     return plan
 
 
-async def send_one(broker, order):
+async def send_one(broker, order, now=None):
     quantity = order["approved_quantity"]
     price = Decimal(order["price"])
-    current = await real_orders.quote_price(broker, order["symbol"], order["currency"])
+    quotes = await broker.read("/api/v1/prices", params={"symbols": order["symbol"]})
+    quote = next((q for q in quotes or [] if q.get("symbol") == order["symbol"]
+                  and q.get("currency") == order["currency"]), None)
+    if not quote or not quote_fresh(quote, datetime.now(KST) if now is None else now):
+        return dict(status="stale_quote", error=f"시세 시각이 없거나 {STALE_SECONDS}초보다 오래되어 보내지 않았습니다.")
+    current = dec(quote.get("lastPrice"))
     if not current or abs(current - price) / price > real_orders.MAX_PRICE_DRIFT:
         return dict(status="price_moved", error="계획 이후 가격이 1% 넘게 움직여 보내지 않았습니다. 새 계획을 만드세요.")
     if order["side"] == "SELL":
@@ -484,9 +560,20 @@ def fill_state(order):
         return "미체결"
     if status in ("CANCELED", "REJECTED", "REPLACED"):
         return "부분체결(종료)" if filled > 0 else ("취소" if status == "CANCELED" else "실패")
-    return {"planned": "승인 대기", "submitting": "전송 중", "sent": "미체결", "unknown": "응답 확인 필요",
-            "waiting_cash": "현금 부족 대기", "price_moved": "가격 변동으로 미전송", "refused": "실패"}.get(
-                order["status"], order["status"])
+    return {"planned": "승인 대기", "submitting": "결과 불명 (대사 필요)", "sent": "미체결",
+            "unknown": "결과 불명 (대사 필요)", "waiting_cash": "전송 전 중단: 현금 부족",
+            "price_moved": "전송 전 중단: 가격 변동", "stale_quote": "전송 전 중단: 오래된 시세",
+            "refused": "실패 (주문 안 됨)", "not_sent_confirmed": "전송 안 됨 확인", "checked": "토스 앱에서 확인함",
+            "skipped": "자동 실행에서 제외", "held": "전송 전 중단: 앞 주문 결과 불명"}.get(order["status"], order["status"])
+
+
+def sent_state(order):
+    """not_sent: account unchanged · sent: Toss has the order · uncertain: must reconcile first."""
+    if order["status"] in UNRESOLVED:
+        return "uncertain"
+    if order.get("order_id") or order["status"] in ("sent", "checked"):
+        return "sent"
+    return "not_sent"
 
 
 def actual_balance(plan):
@@ -520,6 +607,7 @@ async def refresh(broker, engine, plan_id, run):
     plan = next((p for p in plans if p["id"] == plan_id), None)
     if plan is None:
         raise real_orders.OrderRefused("리밸런싱 계획을 찾을 수 없습니다.")
+    same_account(plan, broker)
     for order in plan["orders"]:
         if not order.get("order_id"):
             continue
@@ -546,6 +634,7 @@ async def cancel(broker, engine, plan_id, order_id, run):
     order = next((o for o in (plan or {}).get("orders", []) if o["id"] == order_id), None)
     if not order or not order.get("order_id"):
         raise real_orders.OrderRefused("토스에 접수된 주문이 아닙니다.")
+    same_account(plan, broker)
     if order.get("broker_status") not in (None, *OPEN_STATUSES):
         raise real_orders.OrderRefused("이미 끝난 주문은 취소할 수 없습니다.")
     await broker.trade("POST", f"/api/v1/orders/{order['order_id']}/cancel", {})
@@ -556,4 +645,107 @@ def view(plan):
     """Plan for the page: adds each order's user-facing state."""
     if not plan:
         return None
-    return {**plan, "orders": [{**o, "state": fill_state(o)} for o in plan["orders"]]}
+    return {**plan, "orders": [{**o, "state": fill_state(o), "sent_state": sent_state(o)} for o in plan["orders"]]}
+
+
+# ---------------------------------------------------------------- reconciliation
+
+class Resolution(BaseModel):
+    outcome: str = Field(pattern=r"^(not_sent|checked)$")
+
+
+async def order_history(broker, now):
+    """Today's (KST) open and closed orders at Toss. The list carries no clientOrderId."""
+    today = now.astimezone(KST).date().isoformat()
+    orders = list((await broker.read("/api/v1/orders", account=True, params={"status": "OPEN"}))["orders"])
+    cursor = None
+    for _ in range(5):
+        params = {"status": "CLOSED", "from": today, "to": today, "limit": 100}
+        if cursor:
+            params["cursor"] = cursor
+        page = await broker.read("/api/v1/orders", account=True, params=params)
+        orders += page["orders"]
+        cursor = page.get("nextCursor")
+        if not page.get("hasNext") or not cursor:
+            break
+    return orders
+
+
+def match_order(order, history, taken):
+    """Toss orders that look like ours: same symbol, side, quantity and price, placed after we sent it."""
+    sent_at = datetime.fromisoformat(order["submitted_at"]) - timedelta(seconds=60)
+    quantity, price = Decimal(order.get("approved_quantity") or order["quantity"]), Decimal(order["price"])
+    found = []
+    for row in history:
+        try:
+            ordered = datetime.fromisoformat(str(row["orderedAt"]).replace("Z", "+00:00"))
+            same = (row["symbol"] == order["symbol"] and row["side"] == order["side"]
+                    and dec(row["quantity"]) == quantity and dec(row.get("price")) == price)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if same and ordered >= sent_at and row["orderId"] not in taken:
+            found.append(row)
+    return found
+
+
+async def reconcile(broker, engine, now, run):
+    """Settle every order whose outcome is unknown, using Toss order history and holdings.
+
+    One match -> linked to that Toss order. No match, 10+ minutes after sending (past the
+    idempotency window) and holdings unchanged -> confirmed not sent. Anything else stays
+    unresolved, which keeps new orders stopped until a person checks the Toss app.
+    Returns a summary list."""
+    key = account_key(broker)
+    _, plans = await run(load, engine)
+    pending = unresolved_orders(plans, key)
+    if not pending:
+        return []
+    history = await order_history(broker, now)
+    holdings = await broker.read("/api/v1/holdings", account=True)
+    held = {item.get("symbol"): dec(item.get("quantity")) or ZERO for item in holdings.get("items", [])}
+    taken = {o.get("order_id") for p in plans for o in p.get("orders", []) if o.get("order_id")}
+    summary = []
+    for plan, order in pending:
+        found = match_order(order, history, taken)
+        label = f"{order['name']} {'매도' if order['side'] == 'SELL' else '매수'}"
+        if len(found) == 1:
+            row = found[0]
+            taken.add(row["orderId"])
+            execution = row.get("execution") or {}
+            fields = dict(status="sent", order_id=row["orderId"], broker_status=row.get("status"),
+                          filled_quantity=execution.get("filledQuantity"),
+                          average_price=execution.get("averageFilledPrice"),
+                          filled_amount=execution.get("filledAmount"),
+                          filled_commission=execution.get("commission"), filled_tax=execution.get("tax"),
+                          error=None, reconciled_at=now.isoformat())
+            summary.append(f"{label}: 토스 주문 내역에서 찾아 연결했습니다.")
+        elif not found and now - datetime.fromisoformat(order["submitted_at"]) >= RECONCILE_AFTER:
+            _, rows = actual_balance(plan)
+            expected = rows.get(order["symbol"], {}).get("quantity", ZERO)
+            if held.get(order["symbol"], ZERO) == expected:
+                fields = dict(status="not_sent_confirmed", error=None, reconciled_at=now.isoformat())
+                summary.append(f"{label}: 주문 내역에 없고 보유 수량도 그대로라 전송 안 됨으로 확인했습니다.")
+            else:
+                fields = dict(error="주문 내역에는 없지만 보유 수량이 예상과 다릅니다. 토스 앱에서 확인한 뒤 직접 확인 처리하세요.")
+                summary.append(f"{label}: 판단 보류 (보유 수량 불일치)")
+        elif not found:
+            fields = dict(error="아직 주문 내역에 없습니다. 전송 10분 뒤 다시 확인합니다.")
+            summary.append(f"{label}: 판단 보류 (전송 후 10분 전)")
+        else:
+            fields = dict(error="비슷한 주문이 여러 건이라 자동으로 판단하지 않았습니다. 토스 앱에서 확인하세요.")
+            summary.append(f"{label}: 판단 보류 (후보 {len(found)}건)")
+        await run(update_order, engine, plan["id"], order["id"], fields)
+    return summary
+
+
+def resolve(engine, plan_id, order_id, resolution, now):
+    """A person checked the Toss app: not_sent (no such order) or checked (handled there)."""
+    def change(plan):
+        for order in plan["orders"]:
+            if order["id"] == order_id:
+                if order["status"] not in UNRESOLVED:
+                    raise real_orders.OrderRefused("결과를 모르는 주문만 확인 처리할 수 있습니다.")
+                order.update(status="not_sent_confirmed" if resolution.outcome == "not_sent" else "checked",
+                             error=None, reconciled_at=now.isoformat(), resolved_by="user")
+        return plan
+    return update_plan(engine, plan_id, change)

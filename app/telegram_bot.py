@@ -25,6 +25,7 @@ import httpx
 from app import rebalance
 from app.alerts import kst_time
 from app.dashboard_signals import MAX_QUOTE_AGE, MOVE_PERCENT, dashboard_signals, session_change
+from app.market_flow import flow_reason
 from app.live_watch import KST, read_setting, regular_hours, write_setting
 from app.telegram_settings import call
 from app.watch_market import CANDIDATE_MAX_DISTANCE, refresh_watch_if_due, timestamp, watch_holdings_current
@@ -272,12 +273,20 @@ async def candidates_report(account, now, read_indices, refresh=refresh_watch_if
                      else f"{label} 조회 실패 · 지수 대비 강세 판단 보류")
     scan = data.get("scan") or {}
     data_at = kst_time(data.get("at")) if data.get("at") else "조회 기록 없음"
-    if scan.get("ranked") is not None:
-        lines.append(f"스캔: 토스 국내 거래대금 상위 {scan['ranked']}개(투자주의 제외) → 보유 제외 코스피·코스닥 "
-                     f"정상거래 보통주 {scan['eligible']}개 · 데이터 {data_at}")
+    flow_source = data.get("candidate_source") == "flow"
+    if flow_source:
+        lines.append(f"스캔: KRX 일별 거래대금 + 한국투자증권 외국인·기관 수급 상위 {scan.get('ranked') or 0}개 → "
+                     f"보유 제외 코스피·코스닥 정상거래 보통주 {scan.get('eligible', 0)}개 · 데이터 {data_at}")
+        lines.append(f"기준: 외국인·기관 순매수 지속 + 20일선 위 0~{CANDIDATE_MAX_DISTANCE}% · 최근 20거래일 상승 (상위 5개)")
     else:
-        lines.append(f"스캔: 토스 국내 거래대금 상위 {scan.get('pool', 15)}개 · 순위 데이터 없음 · 데이터 {data_at}")
-    lines.append(f"기준: 20일선 위 0~{CANDIDATE_MAX_DISTANCE}% · 최근 20거래일 수익률 양수 (상위 5개)")
+        if scan.get("ranked") is not None:
+            lines.append(f"스캔: 토스 국내 거래대금 상위 {scan['ranked']}개(투자주의 제외) → 보유 제외 코스피·코스닥 "
+                         f"정상거래 보통주 {scan['eligible']}개 · 데이터 {data_at}")
+        else:
+            lines.append(f"스캔: 토스 국내 거래대금 상위 {scan.get('pool', 15)}개 · 순위 데이터 없음 · 데이터 {data_at}")
+        lines.append(f"기준: 20일선 위 0~{CANDIDATE_MAX_DISTANCE}% · 최근 20거래일 수익률 양수 (상위 5개)")
+        if data["errors"].get("flow"):
+            lines.append(f"참고: {data['errors']['flow']}")
 
     candidates = [row for row in data["items"] if row["group"] == "candidate"]
     holds = []
@@ -318,6 +327,8 @@ async def candidates_report(account, now, read_indices, refresh=refresh_watch_if
         lines.append("")
         lines.append(f"{row['name']} {money(row['price'], 'KRW')} · 시세 {quote_note(row, now)}")
         lines.append(f"  {relative}")
+        if row.get("flow"):
+            lines.append(f"  수급: {flow_reason(row['flow'])}")
         lines.append(f"  근거: 20일선 대비 {signed(level.get('distance20'))}, 20거래일 수익률 {signed(level.get('return20'))}")
         if band:
             lines.append(f"  다시 확인: {money(band['lower'], 'KRW')}(20일선) 위 유지 · {money(band['upper'], 'KRW')} 넘으면 과열")

@@ -30,3 +30,7 @@ services:
         generateValue: true
       - key: TOSS_STREAM_ENABLED
         value: "false"
+      # Real orders stay off unless set in the Render dashboard; automatic rebalancing is
+      # pinned off here so a deploy never turns it on.
+      - key: INVESTPILOT_AUTO_REBALANCE
+        value: "false"

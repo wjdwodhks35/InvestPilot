@@ -36,6 +36,9 @@ class FakeBroker:
         self.sent = []
         self.details = {}
         self.fail_send = None
+        self.account = "1"
+        self.quote_time = NOW          # None -> the real clock (browser check)
+        self.history = []              # today's CLOSED orders
 
     def price_of(self, symbol):
         if symbol in self.prices:
@@ -52,8 +55,9 @@ class FakeBroker:
             value = (self.power or self.cash)[currency]
             return {"currency": currency, "cashBuyingPower": value}
         if path == "/api/v1/orders":
-            assert params == {"status": "OPEN"}
-            return {"orders": self.open_orders, "nextCursor": None, "hasNext": False}
+            assert account
+            rows = self.open_orders if params["status"] == "OPEN" else self.history
+            return {"orders": rows, "nextCursor": None, "hasNext": False}
         if path == "/api/v1/commissions":
             return [{"marketCountry": "KR", "commissionRate": "0.00015", "startDate": "2026-01-01", "endDate": None},
                     {"marketCountry": "US", "commissionRate": "0.001", "startDate": None, "endDate": None}]
@@ -62,10 +66,11 @@ class FakeBroker:
                     "validFrom": "2026-12-01T00:00:00Z", "validUntil": "2027-01-01T00:00:00Z"}
         if path == "/api/v1/prices":
             out = []
+            stamp = (self.quote_time or datetime.now(timezone.utc)).isoformat()
             for symbol in params["symbols"].split(","):
                 currency = "KRW" if symbol.isdigit() else "USD"
                 out.append({"symbol": symbol, "currency": currency, "lastPrice": self.price_of(symbol),
-                            "timestamp": "2026-12-10T01:00:00Z"})
+                            "timestamp": stamp})
             return out
         if path == "/api/v1/sellable-quantity":
             return {"sellableQuantity": next(i["quantity"] for i in self.items if i["symbol"] == params["symbol"])}
@@ -267,11 +272,13 @@ def test_price_move_and_missing_cash_hold_orders_back(engine):
     plan = plan_for(plan_broker, engine)
     result = approve(broker, engine, plan)
     states = {o["symbol"]: o for o in rb.view(result)["orders"]}
-    assert states["005930"]["status"] == "price_moved" and states["005930"]["state"] == "가격 변동으로 미전송"
-    assert states["000660"]["status"] == "waiting_cash" and states["000660"]["state"] == "현금 부족 대기"
+    assert states["005930"]["status"] == "price_moved" and states["005930"]["state"] == "전송 전 중단: 가격 변동"
+    assert states["000660"]["status"] == "waiting_cash" and states["000660"]["state"] == "전송 전 중단: 현금 부족"
+    assert {o["sent_state"] for o in states.values()} == {"not_sent"}
     assert broker.sent == []
     # Once cash is there, the waiting buy can be approved again within 30 minutes.
     broker.power = {"KRW": "1000000", "USD": "0"}
+    broker.quote_time = NOW + timedelta(minutes=10)
     buy = states["000660"]
     result = approve(broker, engine, plan, [{"id": buy["id"], "quantity": buy["quantity"]}],
                      now=NOW + timedelta(minutes=10))
@@ -286,6 +293,7 @@ def test_unknown_outcome_retries_with_the_same_client_order_id(engine):
     result = approve(broker, engine, plan, [{"id": sell["id"], "quantity": 17}])
     assert result["orders"][0]["status"] == "unknown"
     broker.fail_send = None
+    broker.quote_time = NOW + timedelta(minutes=7)
     result = approve(broker, engine, plan, [{"id": sell["id"], "quantity": 17}], now=NOW + timedelta(minutes=7))
     assert result["orders"][0]["status"] == "sent"
     assert {b["clientOrderId"] for _, _, b in broker.sent} == {sell["id"]}
@@ -297,12 +305,13 @@ def test_refused_order_is_final(engine):
     broker.fail_send = ro.OrderRefused("주문 가능 시간이 아닙니다.")
     result = approve(broker, engine, plan, [{"id": plan["orders"][0]["id"], "quantity": 17}])
     assert [o["status"] for o in result["orders"]] == ["refused", "planned"]
-    assert rb.view(result)["orders"][0]["state"] == "실패"
+    assert rb.view(result)["orders"][0]["state"] == "실패 (주문 안 됨)"
 
 
 def test_us_orders_only_in_the_us_regular_session(engine):
     rb.save_settings(engine, rb.RebalanceSettings(targets={"005930": 70, "000660": 6, "AAPL": 24}))
     broker = FakeBroker(cash={"KRW": "600000", "USD": "1000"})
+    broker.quote_time = US_NOW
     plan = plan_for(broker, engine, now=US_NOW)
     aapl = next(o for o in plan["orders"] if o["symbol"] == "AAPL")
     assert aapl["side"] == "BUY" and aapl["market"] == "US" and aapl["price"] == "200"
@@ -390,6 +399,8 @@ def test_api_flow_previews_then_sends_only_on_approval(tmp_path, monkeypatch):
     owner = main.broker_accounts.get("owner")["broker"]
     monkeypatch.setattr(owner, "read", fake.read)
     monkeypatch.setattr(owner, "trade", fake.trade)
+    monkeypatch.setattr(owner, "account", "1")
+    fake.quote_time = None
     monkeypatch.setattr(rb.real_orders, "order_window", lambda now: True)
     with TestClient(main.app) as client:
         assert client.get("/rebalance").status_code == 200
@@ -414,3 +425,105 @@ def test_api_flow_previews_then_sends_only_on_approval(tmp_path, monkeypatch):
         refreshed = client.post(f"/api/rebalance/{plan['id']}/refresh").json()
         assert [o["state"] for o in refreshed["orders"]] == ["체결", "미체결"]
         assert client.get("/api/rebalance").json()["plan"]["result"]["positions"][0]["quantity"] == "43"
+
+
+# ---------------------------------------------------------------- binding, freshness, unknown outcomes
+
+def test_plan_is_bound_to_its_account(engine):
+    broker = FakeBroker()
+    plan = plan_for(broker, engine)
+    assert len(plan["account_key"]) == 20  # a hash, not the accountSeq itself
+    broker.account = "2"
+    with pytest.raises(ro.OrderRefused, match="계좌"):
+        approve(broker, engine, plan)
+    assert broker.sent == []
+    broker.account = ""
+    with pytest.raises(rb.PlanError, match="계좌"):
+        plan_for(broker, engine)
+
+
+def test_stale_quotes_are_left_out_and_refused_at_send_time(engine):
+    broker = FakeBroker()
+    broker.quote_time = NOW - timedelta(minutes=5)
+    plan = plan_for(broker, engine)
+    assert plan["orders"] == []
+    assert "오래되어" in by_symbol(plan["positions"])["005930"]["note"]
+    broker.quote_time = NOW
+    plan = plan_for(broker, engine)
+    broker.quote_time = NOW - timedelta(minutes=2)
+    result = rb.view(approve(broker, engine, plan))
+    assert {o["status"] for o in result["orders"]} == {"stale_quote"} and broker.sent == []
+    assert {o["sent_state"] for o in result["orders"]} == {"not_sent"}
+
+
+def unknown_sell(engine, broker):
+    plan = plan_for(broker, engine)
+    sell = plan["orders"][0]
+    broker.fail_send = TimeoutError()
+    approve(broker, engine, plan, [{"id": sell["id"], "quantity": 17}])
+    broker.fail_send = None
+    return plan, sell
+
+
+def test_unknown_outcome_blocks_new_approvals_until_reconciled(engine):
+    broker = FakeBroker()
+    plan, sell = unknown_sell(engine, broker)
+    assert rb.view(rb.load(engine)[1][0])["orders"][0]["sent_state"] == "uncertain"
+    other = plan_for(broker, engine)
+    with pytest.raises(ro.OrderRefused, match="결과를 모르는"):
+        approve(broker, engine, other)
+    # One matching order in today's history -> linked; new approvals open again.
+    broker.history = [{"orderId": "toss-9", "symbol": "005930", "side": "SELL", "orderType": "LIMIT",
+                       "timeInForce": "DAY", "status": "FILLED", "price": "70000", "quantity": "17",
+                       "currency": "KRW", "orderedAt": "2026-12-10T10:00:01+09:00",
+                       "execution": {"filledQuantity": "17", "averageFilledPrice": "70000",
+                                     "filledAmount": "1190000", "commission": "178", "tax": "2380"}}]
+    summary = asyncio.run(rb.reconcile(broker, engine, NOW + timedelta(minutes=1), inline))
+    assert "연결" in summary[0]
+    linked = next(p for p in rb.load(engine)[1] if p["id"] == plan["id"])["orders"][0]
+    assert linked["status"] == "sent" and linked["order_id"] == "toss-9" and linked["broker_status"] == "FILLED"
+    fresh = plan_for(broker, engine)
+    result = approve(broker, engine, fresh)
+    assert {o["status"] for o in result["orders"]} == {"sent"}
+
+
+def test_reconcile_confirms_not_sent_only_after_the_idempotency_window(engine):
+    broker = FakeBroker()
+    unknown_sell(engine, broker)
+    summary = asyncio.run(rb.reconcile(broker, engine, NOW + timedelta(minutes=3), inline))
+    assert "10분 전" in summary[0]
+    assert rb.unresolved_orders(rb.load(engine)[1])
+    summary = asyncio.run(rb.reconcile(broker, engine, NOW + timedelta(minutes=11), inline))
+    assert "전송 안 됨" in summary[0] and not rb.unresolved_orders(rb.load(engine)[1])
+
+
+def test_reconcile_holds_when_holdings_moved_or_matches_are_ambiguous(engine):
+    broker = FakeBroker()
+    unknown_sell(engine, broker)
+    broker.items[0]["quantity"] = "43"
+    summary = asyncio.run(rb.reconcile(broker, engine, NOW + timedelta(minutes=11), inline))
+    assert "보유 수량 불일치" in summary[0] and rb.unresolved_orders(rb.load(engine)[1])
+    row = {"symbol": "005930", "side": "SELL", "status": "FILLED", "price": "70000", "quantity": "17",
+           "orderedAt": "2026-12-10T10:00:02+09:00", "execution": {}}
+    broker.history = [dict(row, orderId="a"), dict(row, orderId="b")]
+    summary = asyncio.run(rb.reconcile(broker, engine, NOW + timedelta(minutes=12), inline))
+    assert "후보 2건" in summary[0] and rb.unresolved_orders(rb.load(engine)[1])
+
+
+def test_person_can_resolve_after_checking_the_toss_app(engine):
+    broker = FakeBroker()
+    plan, sell = unknown_sell(engine, broker)
+    resolved = rb.resolve(engine, plan["id"], sell["id"], rb.Resolution(outcome="not_sent"), NOW)
+    assert resolved["orders"][0]["status"] == "not_sent_confirmed"
+    with pytest.raises(ro.OrderRefused):
+        rb.resolve(engine, plan["id"], sell["id"], rb.Resolution(outcome="checked"), NOW)
+
+
+def test_history_trimming_keeps_plans_with_unknown_outcomes(engine):
+    broker = FakeBroker()
+    plan, sell = unknown_sell(engine, broker)
+    for _ in range(rb.PLAN_LIMIT + 3):
+        plan_for(broker, engine)
+    plans = rb.load(engine)[1]
+    assert len(plans) == rb.PLAN_LIMIT + 1 and plans[-1]["id"] == plan["id"]
+    assert rb.unresolved_orders(plans)

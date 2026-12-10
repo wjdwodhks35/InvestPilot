@@ -18,8 +18,18 @@ def serve():
     fake = FakeBroker()
     fake.details.update({"o-005930": detail("FILLED", "17", "70000", "1190000", "178", "2380"),
                          "o-000660": detail("PARTIAL_FILLED", "1", "180000", "180000", "27", "0")})
+    fake.quote_time = None  # quotes stamped with the real clock
     owner = main.broker_accounts.get("owner")["broker"]
-    owner.read, owner.trade = fake.read, fake.trade
+    owner.account = "1"
+    fail_next_buy = {"armed": True}
+
+    async def trade(method, path, body=None):
+        # The first automatic buy gets no answer, to exercise the "outcome unknown" banner.
+        if body and body.get("side") == "BUY" and fail_next_buy["armed"]:
+            fail_next_buy["armed"] = False
+            raise TimeoutError()
+        return await fake.trade(method, path, body)
+    owner.read, owner.trade = fake.read, trade
     real_orders.order_window = lambda now: True  # exercise approval outside market hours
     uvicorn.run(main.app, host="127.0.0.1", port=PORT, log_level="warning")
 
@@ -37,7 +47,7 @@ def main():
         env = {**os.environ, "INVESTPILOT_DATABASE_URL": "", "INVESTPILOT_AUTH_ENABLED": "false",
                "INVESTPILOT_DB": str(temp / "paper.db"), "INVESTPILOT_AI_DB": str(temp / "ai.db"),
                "INVESTPILOT_AUTH_DB": str(temp / "auth.db"), "INVESTPILOT_DATA_DIR": str(temp),
-               "INVESTPILOT_REAL_ORDERS": "true", "TOSS_CLIENT_ID": "", "TOSS_CLIENT_SECRET": "",
+               "INVESTPILOT_REAL_ORDERS": "true", "INVESTPILOT_AUTO_REBALANCE": "true", "TOSS_CLIENT_ID": "", "TOSS_CLIENT_SECRET": "",
                "TOSS_ACCOUNT_SEQ": "", "TOSS_STREAM_ENABLED": "false", "NEWS_RSS_URLS": "",
                "OPENAI_API_KEY": "", "INVESTPILOT_MCP_ENABLED": "false", "INVESTPILOT_COLLECTION_ENABLED": "false",
                "TELEGRAM_BOT_TOKEN": "", "INVESTPILOT_KEEP_AWAKE": "false"}
@@ -58,6 +68,7 @@ def main():
                         page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=2)
                         errors = []
                         page.on("pageerror", lambda e: errors.append(str(e)))
+                        page.on("dialog", lambda d: d.accept())
                         page.goto(origin + "/rebalance")
                         page.wait_for_function("document.querySelector('#rb-server').textContent.includes('허용')")
                         # Targets: three rows, cash remainder shown.
@@ -75,6 +86,10 @@ def main():
                         page.wait_for_function("document.querySelectorAll('#rb-orders > li').length === 2")
                         assert "축소" in page.locator("#rb-positions").inner_text()
                         assert "USD 현금이 부족" in page.locator("#rb-positions").inner_text()
+                        summary = page.locator("#rb-summary").inner_text()
+                        assert "삼성전자: 60주 → " in summary and "Apple: 3주 → 3주 (변동 없음)" in summary, summary
+                        if label == "desktop":  # the mobile pass starts from the account the desktop pass changed
+                            assert "SK하이닉스: 2주 → 6주 (매수 4주)" in summary and "현금:" in summary, summary
                         page.screenshot(path=str(artifacts / f"rebalance-plan-{label}.png"), full_page=True)
                         # Account switch off -> refused, nothing sent.
                         page.locator("#rb-approve").click()
@@ -86,6 +101,7 @@ def main():
                         # Send only the sell, one share fewer than planned.
                         buy = page.locator('#rb-orders > li[data-side="BUY"]')
                         buy.locator('[data-o="pick"]').uncheck()
+                        assert "SK하이닉스: 2주 → 2주 (변동 없음)" in page.locator("#rb-summary").inner_text()
                         sell_qty = page.locator('#rb-orders > li[data-side="SELL"] [data-o="qty"]')
                         sell_qty.fill(str(int(sell_qty.get_attribute("max")) - 1))
                         page.locator("#rb-approve").click()
@@ -95,9 +111,36 @@ def main():
                         page.locator("#rb-dialog-send").click()
                         page.wait_for_function("document.querySelector('#rb-message').textContent.includes('처리')")
                         page.locator("#rb-refresh").click()
-                        page.wait_for_function("document.querySelector('#rb-result') && !document.querySelector('#rb-result').hidden")
+                        try:
+                            page.wait_for_function("document.querySelector('#rb-result') && !document.querySelector('#rb-result').hidden", timeout=5000)
+                        except Exception:
+                            raise AssertionError(page.locator("#rb-message").inner_text())
                         assert "체결" in page.locator('#rb-orders > li[data-side="SELL"] [data-o="state"]').inner_text()
                         assert "실제 체결 기준" in page.locator("#rb-result").inner_text()
+                        assert "리밸런싱 결과 (실제 체결 기준)" in page.locator("#rb-summary").inner_text()
+                        if label == "desktop":
+                            # Automatic mode: mandate, a run whose buy gets no answer, then reconciliation.
+                            page.locator("#rb-auto-form [name=per_run_krw]").fill("3000000")
+                            page.locator("#rb-auto-form [name=daily_krw]").fill("5000000")
+                            page.locator("#rb-auto-form [name=min_cash_krw]").fill("0")
+                            page.locator("#rb-auto-form [name=confirm]").check()
+                            page.locator("#rb-auto-form button[type=submit]").click()
+                            page.wait_for_function("document.querySelector('#rb-auto-status').textContent.includes('유효')")
+                            page.locator("#rb-auto-run").click()
+                            page.wait_for_function("document.querySelector('#rb-auto-runs li')")
+                            page.wait_for_function("!document.querySelector('#rb-unresolved').hidden")
+                            assert "결과 불명" in page.locator("#rb-unresolved-list").inner_text()
+                            page.screenshot(path=str(artifacts / f"rebalance-unknown-{label}.png"), full_page=True)
+                            page.locator("#rb-reconcile").click()
+                            page.wait_for_function("document.querySelector('#rb-message').textContent.includes('판단 보류')")
+                            page.locator("#rb-auto-run").click()
+                            page.wait_for_function("document.querySelector('#rb-auto-runs li').textContent.includes('정지')")
+                            page.get_by_role("button", name="토스 앱에서 주문 없음 확인").click()
+                            page.wait_for_function("document.querySelector('#rb-unresolved').hidden")
+                            page.locator("#rb-auto-stop").click()
+                            page.wait_for_function("document.querySelector('#rb-auto-status').textContent.includes('정지')")
+                            page.locator("#rb-auto-title").scroll_into_view_if_needed()
+                            page.screenshot(path=str(artifacts / f"rebalance-auto-{label}.png"), full_page=True)
                         page.screenshot(path=str(artifacts / f"rebalance-result-{label}.png"), full_page=True)
                         overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
                         assert overflow <= 1, f"{label} horizontal overflow {overflow}px"
