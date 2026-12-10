@@ -30,7 +30,7 @@ from app.market_flow import scanner as flow_scanner
 from app.dashboard_signals import MOVE_PERCENT, dashboard_signals
 from app.watch_market import (WATCH_REFRESH_SECONDS, holding_assessment, refresh_watch, refresh_watch_if_due, timestamp,
                                watch_holdings_current)
-from app import real_orders, rebalance, rebalance_auto, allocation, paper_rebalance
+from app import real_orders, rebalance, rebalance_auto, allocation, paper_rebalance, strategy_paper
 import httpx
 
 @asynccontextmanager
@@ -47,7 +47,9 @@ async def web_lifespan(app):
     tasks=[asyncio.create_task(ai_experiment.loop(ai_snapshot)),asyncio.create_task(alert_monitor.loop()),
            asyncio.create_task(telegram_bot.loop())]
     if rebalance_auto.server_enabled(): tasks.append(asyncio.create_task(auto_rebalancer.loop()))
-    if paper_rebalance.server_enabled(): tasks.append(asyncio.create_task(paper_rebalancer.loop()))
+    if paper_rebalance.server_enabled():
+        tasks.append(asyncio.create_task(paper_rebalancer.loop()))
+        tasks.append(asyncio.create_task(strategy_paper_loop.loop()))
     if collector.enabled: tasks.append(asyncio.create_task(collector.loop()))
     elif news_service.feeds: tasks.append(asyncio.create_task(news_service.loop()))
     try:
@@ -117,6 +119,7 @@ def as_user(user_id):
 
 auto_rebalancer=rebalance_auto.AutoRebalancer(broker_accounts,lambda user_id: account_runtime.get(user_id)['engine'],as_user)
 paper_rebalancer=paper_rebalance.PaperRebalancer(broker_accounts,lambda user_id: account_runtime.get(user_id)['engine'],as_user)
+strategy_paper_loop=strategy_paper.StrategyPaperLoop(broker_accounts,lambda user_id: account_runtime.get(user_id)['engine'],as_user)
 
 @app.middleware('http')
 async def account_scope(request:Request,call_next):
@@ -606,6 +609,67 @@ async def refresh_paper(request: Request):
     await paper_call(lambda: paper_rebalance.refresh_value(broker, engine, datetime.now(timezone.utc),
                                                            asyncio.to_thread))
     return await paper_view()
+
+
+# ---------------------------------------------------------------- strategy paper accounts (read-only quotes)
+
+async def strategy_view(request):
+    state = await asyncio.to_thread(strategy_paper.load, engine)
+    return {"strategies": strategy_paper.view(state), "job": strategy_paper.job_status(request_user(request)),
+            "server_enabled": paper_rebalance.server_enabled(), "interval_minutes": paper_rebalance.interval_minutes(),
+            "catalog": strategy_paper.strategies.STRATEGIES}
+
+
+@app.get("/api/strategies")
+async def strategies_state(request: Request):
+    return await strategy_view(request)
+
+
+@app.post("/api/strategies/start")
+async def start_strategies(data: strategy_paper.StrategyStart, request: Request):
+    if strategy_paper.job_status(request_user(request))["running"]:
+        raise HTTPException(409, "전략 모의투자 작업이 진행 중입니다. 끝난 뒤 다시 시도하세요.")
+    await asyncio.to_thread(strategy_paper.start, engine, data, datetime.now(timezone.utc))
+    return await strategy_view(request)
+
+
+@app.put("/api/strategies/options")
+async def strategy_options(options: strategy_paper.StrategyOptions, request: Request):
+    try:
+        await asyncio.to_thread(strategy_paper.set_options, engine, options)
+    except rebalance.PlanError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return await strategy_view(request)
+
+
+def strategy_job(request, action):
+    user = request_user(request)
+    state = engine  # bind the request's account storage before leaving the request
+    broker = broker_accounts.get(user)["broker"]
+
+    async def work(progress):
+        await action(broker, state, progress)
+    if not strategy_paper.launch(user, work):
+        raise HTTPException(409, "전략 모의투자 작업이 이미 진행 중입니다.")
+
+
+@app.post("/api/strategies/run")
+async def run_strategies(request: Request):
+    """Background: signals from Naver closes, fills in the virtual accounts. Never reaches the order API."""
+    if await asyncio.to_thread(strategy_paper.load, engine) is None:
+        raise HTTPException(409, "먼저 전략 모의투자를 시작하세요.")
+    strategy_job(request, lambda broker, eng, progress: strategy_paper.run_all(
+        broker, eng, datetime.now(timezone.utc), asyncio.to_thread, "manual", progress))
+    return await strategy_view(request)
+
+
+@app.post("/api/strategies/refresh")
+async def refresh_strategies(request: Request):
+    if await asyncio.to_thread(strategy_paper.load, engine) is None:
+        raise HTTPException(409, "먼저 전략 모의투자를 시작하세요.")
+    strategy_job(request, lambda broker, eng, progress: strategy_paper.refresh(
+        broker, eng, datetime.now(timezone.utc), asyncio.to_thread))
+    return await strategy_view(request)
 
 
 @app.get('/api/market/quotes')
