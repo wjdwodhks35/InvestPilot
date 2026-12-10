@@ -40,19 +40,20 @@
 .auto-status {
   display: flex; align-items: flex-start; gap: .6rem; width: 100%; margin: 0 0 14px; padding: .65rem .85rem;
   border: 1px solid var(--line, #d4d4d4); border-radius: 10px; color: inherit; background: var(--surface, #fff);
-  font: inherit; text-align: start; cursor: pointer; min-height: 44px;
+  font: inherit; text-align: start; cursor: pointer; min-height: 44px; -webkit-tap-highlight-color: transparent;
 }
-.auto-status:hover { border-color: #a3a3a3; }
+/* Plain card in every state; only the light carries color. Beats the global button:hover dark fill,
+   which stays stuck after a tap on phones. */
+.auto-status:hover, .auto-status:active { border-color: #a3a3a3; background: var(--surface, #fff); color: inherit; box-shadow: none; }
 .auto-status:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
 .auto-status-text { flex: 1; min-width: 0; }
 .auto-status-chevron { flex: none; font-size: 1.3rem; line-height: 1; color: #737373; transition: transform .15s; }
 .auto-status[aria-expanded="true"] .auto-status-chevron { transform: rotate(90deg); }
 .auto-status-light { flex: none; width: 12px; height: 12px; margin-top: .25rem; border-radius: 50%; background: #9ca3af; }
-.auto-status[data-state="on"] { border-color: #86efac; background: #f0fdf4; }
 .auto-status[data-state="on"] .auto-status-light { background: #16a34a; box-shadow: 0 0 0 4px #bbf7d0; }
 .auto-status-label { display: block; font-weight: 600; font-size: .95rem; }
-.auto-status[data-state="on"] .auto-status-label { color: #15803d; }
-.auto-status[data-state="off"] .auto-status-label { color: #525252; }
+.auto-status[data-state="off"] .auto-status-light { background: #dc2626; box-shadow: 0 0 0 4px #fecaca; }
+.auto-status-label { color: #171717; }
 .auto-status-detail { display: block; font-size: .8rem; color: #525252; white-space: pre-line; overflow-wrap: anywhere; margin-top: .15rem; }
 
 .auto-setup { margin: -6px 0 14px; }
