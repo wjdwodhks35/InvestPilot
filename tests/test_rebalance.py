@@ -590,3 +590,14 @@ def test_name_lookup_failure_falls_back_to_codes(engine):
                 raise RuntimeError("toss down")
             return await super().read(path, **kw)
     assert asyncio.run(rb.names_for(Broken(), engine, {"MSFT"}, inline)) == {}
+
+
+def test_decimal_target_weights_are_kept_to_two_places():
+    s = rb.RebalanceSettings(targets={"148070": 8.57, "133690": 0.42, "360750": 0.2, "305080": 12.345})
+    assert s.targets == {"148070": 8.57, "133690": 0.42, "360750": 0.2, "305080": 12.35}
+
+
+def test_weight_inputs_accept_any_decimal():
+    static = pathlib.Path(__file__).resolve().parents[1] / "app" / "static"
+    assert 'pctInput.step = "any"' in (static / "rebalance.js").read_text(encoding="utf-8")
+    assert 'weight.step = "any"' in (static / "allocation.js").read_text(encoding="utf-8")

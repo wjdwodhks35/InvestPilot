@@ -46,7 +46,7 @@
         const tr = document.createElement("tr");
         const code = el("input"); code.name = "symbol"; code.value = symbol; code.maxLength = 12;
         code.setAttribute("aria-label", "종목 코드"); code.autocapitalize = "characters"; code.placeholder = "005930 또는 AAPL";
-        const pctInput = el("input"); pctInput.name = "weight"; pctInput.type = "number"; pctInput.min = "0"; pctInput.max = "100"; pctInput.step = "0.1";
+        const pctInput = el("input"); pctInput.name = "weight"; pctInput.type = "number"; pctInput.min = "0"; pctInput.max = "100"; pctInput.step = "any"; pctInput.inputMode = "decimal";
         pctInput.value = weight; pctInput.setAttribute("aria-label", "목표 비중 (%)");
         const remove = el("button", "삭제", "outlined"); remove.type = "button";
         remove.addEventListener("click", () => { tr.remove(); updateCash(); });
