@@ -56,3 +56,22 @@ td.rb-reason small { display: block; }
   .rb-positions-table td.rb-reason { display: block; }
   .rb-positions-table td.rb-reason::before { display: block; margin-bottom: 2px; }
 }
+.rb-unresolved { border: 2px solid #202020 !important; }
+.rb-unresolved h2 { margin-top: 0; }
+.rb-unresolved li { margin-block: .5rem; }
+.rb-unresolved li button { min-height: 44px; margin: .25rem .25rem 0 0; }
+.rb-summary { margin-block: .75rem; padding: .75rem; border: 2px solid #202020; border-radius: 10px; background: #fff; }
+.rb-summary h3 { margin: 0 0 .4rem; font-size: 1rem; }
+.rb-summary ul { margin: 0; padding: 0; list-style: none; display: grid; gap: .3rem; }
+.rb-summary li { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.rb-summary li[data-change="none"] { color: #525252; }
+.rb-summary li strong { font-weight: 650; }
+.rb-allow { display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
+.rb-allow label { display: flex; align-items: center; gap: .4rem; min-height: 44px; margin: 0 !important; }
+.rb-allow input { width: 20px; height: 20px; }
+fieldset { border: 1px solid #bdbdbd; border-radius: 10px; padding: .5rem .75rem; margin: 0 0 .5rem; }
+#rb-auto-chip[data-on="true"] { background: #202020; color: #fff; }
+.rb-runs { padding: 0; list-style: none; display: grid; gap: .4rem; }
+.rb-runs li { padding: .5rem .75rem; border: 1px solid #d4d4d4; border-radius: 8px; overflow-wrap: anywhere; }
+.rb-runs li small { display: block; }
+.rb-runs:empty::after { content: "아직 자동 실행 기록이 없습니다."; color: #525252; font-size: 12px; }
