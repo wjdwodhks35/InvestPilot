@@ -24,7 +24,7 @@ from app.telegram_bot import TelegramBot
 from app.dashboard_signals import MOVE_PERCENT, dashboard_signals
 from app.watch_market import (WATCH_REFRESH_SECONDS, holding_assessment, refresh_watch_if_due, timestamp,
                                watch_holdings_current)
-from app import real_orders, rebalance, rebalance_auto, allocation, paper_rebalance, strategy_paper, strategy_link
+from app import daily_picks, real_orders, rebalance, rebalance_auto, allocation, paper_rebalance, strategy_paper, strategy_link
 import httpx
 
 @asynccontextmanager
@@ -44,6 +44,7 @@ async def web_lifespan(app):
         tasks.append(asyncio.create_task(paper_rebalancer.loop()))
         tasks.append(asyncio.create_task(strategy_paper_loop.loop()))
     tasks.append(asyncio.create_task(strategy_link_loop.loop()))
+    tasks.append(asyncio.create_task(daily_picks_loop.loop()))
     if collector.enabled: tasks.append(asyncio.create_task(collector.loop()))
     elif news_service.feeds: tasks.append(asyncio.create_task(news_service.loop()))
     try:
@@ -113,6 +114,8 @@ async def notify_strategy_link(text):
 
 notify_strategy_link.base_url = alert_monitor.base_url
 strategy_link_loop=strategy_link.StrategyLinkLoop(lambda user_id: account_runtime.get(user_id)['engine'],as_user,notify_strategy_link)
+# 오늘의 추천 종목: read-only morning message on KRX weekdays (INVESTPILOT_DAILY_PICKS=false turns it off).
+daily_picks_loop=daily_picks.DailyPicksLoop(alert_monitor,lambda user_id: account_runtime.get(user_id)['engine'],as_user,notify_strategy_link)
 
 @app.middleware('http')
 async def account_scope(request:Request,call_next):

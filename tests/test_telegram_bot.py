@@ -193,7 +193,7 @@ def test_help_lists_commands_link_and_korean_buttons(tmp_path, monkeypatch):
     for command in ("/holdings", "/rebalance", "/help", "https://pilot.example"):
         assert command in first["text"]
     buttons = [b["text"] for row in first["reply_markup"]["keyboard"] for b in row]
-    assert buttons == ["내 보유", "리밸런싱", "도움말"]
+    assert buttons == ["내 보유", "리밸런싱", "오늘의 추천", "도움말"]
     assert "/help" in unknown["text"]
 
 
