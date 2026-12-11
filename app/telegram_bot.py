@@ -1,4 +1,4 @@
-"""Read-only Telegram commands on the existing alert bot: /holdings, /rebalance, /help.
+"""Read-only Telegram commands on the existing alert bot: /holdings, /rebalance, /picks, /help.
 
 One receiver owns getUpdates for the saved bot. Chat detection on the settings screen reads
 the private chats this receiver has seen instead of calling getUpdates itself, so the two
@@ -20,7 +20,7 @@ from decimal import Decimal
 
 import httpx
 
-from app import rebalance
+from app import daily_picks, rebalance
 from app.alerts import kst_time
 from app.dashboard_signals import MAX_QUOTE_AGE, MOVE_PERCENT, dashboard_signals, session_change
 from app.live_watch import KST, read_setting, regular_hours, write_setting
@@ -38,14 +38,16 @@ STALE_INTRADAY = timedelta(minutes=30)
 COMMANDS = [
     ("holdings", "내 보유 종목과 검토 구간"),
     ("rebalance", "리밸런싱 미리보기"),
+    ("picks", "오늘의 추천 종목"),
     ("help", "사용법"),
 ]
 ALIASES = {
     "/holdings": "holdings", "내 보유": "holdings", "보유": "holdings",
     "/rebalance": "rebalance", "리밸런싱": "rebalance",
+    "/picks": "picks", "오늘의 추천": "picks", "추천": "picks", "추천 종목": "picks",
     "/help": "help", "/start": "help", "도움말": "help",
 }
-KEYBOARD = {"keyboard": [[{"text": "내 보유"}, {"text": "리밸런싱"}], [{"text": "도움말"}]],
+KEYBOARD = {"keyboard": [[{"text": "내 보유"}, {"text": "리밸런싱"}], [{"text": "오늘의 추천"}, {"text": "도움말"}]],
             "resize_keyboard": True, "is_persistent": True}
 UNREGISTERED = "이 채팅은 InvestPilot에 등록되지 않았습니다. 계좌 정보는 설정 화면에서 연결한 개인 채팅에만 답합니다."
 
@@ -249,7 +251,8 @@ async def rebalance_report(account, engine, now, base_url):
 def help_text(base_url):
     lines = ["[InvestPilot 봇 사용법]", "조회만 합니다. 주문은 만들거나 보내지 않습니다."]
     lines += [f"/{name} · {description}" for name, description in COMMANDS]
-    lines.append("아래 버튼(내 보유, 리밸런싱, 도움말)으로도 조회할 수 있습니다.")
+    lines.append("아래 버튼(내 보유, 리밸런싱, 오늘의 추천, 도움말)으로도 조회할 수 있습니다.")
+    lines.append("오늘의 추천 종목은 국내 장 열리는 날 아침 8시 40분에 자동으로도 보내 드립니다.")
     lines.append(base_url or "InvestPilot 웹에서 자세히 확인하세요.")
     return "\n".join(lines)
 
@@ -339,6 +342,8 @@ class TelegramBot:
             return await holdings_report(account, now, self.monitor.near_percent, self.refresh)
         if command == "rebalance":
             return await rebalance_report(account, self.engine_for(), now, base_url)
+        if command == "picks":
+            return await daily_picks.report(self.engine_for(), now, base_url)
         if command == "help":
             return help_text(base_url)
         return "알 수 없는 명령입니다. /help 로 사용법을 확인하세요."
