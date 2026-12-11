@@ -301,3 +301,36 @@ def test_open_orders_outside_the_strategy_do_not_halt(engine):
     broker.open_orders = [{"orderId": "t", "symbol": target, "side": "BUY", "status": "PENDING", "quantity": "1"}]
     entry = run(broker, engine, NOW + timedelta(minutes=20))
     assert entry["outcome"] == "halted" and target in entry["reason"]
+
+
+def test_loop_checks_soon_after_start_then_every_interval(monkeypatch):
+    """A deploy restarts the server; the first check must not wait a whole interval."""
+    sleeps, calls = [], []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) > 2:
+            raise asyncio.CancelledError
+
+    async def fake_run_once(*args, **kwargs):
+        calls.append(1)
+        return dict(outcome="nothing", reason=None)
+
+    class Lock:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+    class User:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    monkeypatch.setenv("INVESTPILOT_AUTO_REBALANCE", "true")
+    monkeypatch.setattr(auto.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(auto, "run_once", fake_run_once)
+    monkeypatch.setattr(auto, "load", lambda engine: (None, []))
+    looper = auto.AutoRebalancer({"owner": {"broker": object(), "lock": Lock()}}, lambda user: object(),
+                                 lambda user: User())
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(looper.loop())
+    assert sleeps == [auto.STARTUP_DELAY_SECONDS, auto.interval_minutes() * 60, auto.interval_minutes() * 60]
+    assert len(calls) == 2

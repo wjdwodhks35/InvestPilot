@@ -55,6 +55,9 @@ def interval_minutes():
 
 
 MAX_DAYS, MAX_FOLLOW_DAYS = 30, 365
+# First check soon after the server starts. Every deploy restarts the server, and waiting a whole
+# interval first left a deploy during market hours (e.g. 09:06) without a check until ~09:25.
+STARTUP_DELAY_SECONDS = 60
 
 
 class MandateInput(BaseModel):
@@ -442,8 +445,10 @@ class AutoRebalancer:
         self.accounts, self.engine_for, self.set_user, self.notify = accounts, engine_for, set_user, notify
 
     async def loop(self):
+        delay = STARTUP_DELAY_SECONDS
         while True:
-            await asyncio.sleep(interval_minutes() * 60)
+            await asyncio.sleep(delay)
+            delay = interval_minutes() * 60
             if not server_enabled():
                 continue
             try:
