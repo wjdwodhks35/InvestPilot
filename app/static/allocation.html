@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>InvestPilot · 자산 배분과 모의투자</title>
+  <link rel="stylesheet" href="/static/material.css?v=monochrome">
+  <link rel="stylesheet" href="/static/workspace.css?v=monochrome">
+  <link rel="stylesheet" href="/static/rebalance.css?v=3">
+  <link rel="stylesheet" href="/static/allocation.css?v=3">
+</head>
+<body>
+<main>
+  <nav class="appbar" aria-label="주요 메뉴">
+    <a class="brand" href="/">Invest<span>Pilot</span></a>
+    <div class="nav-links">
+      <a href="/">대시보드</a>
+      <a href="/live-watch">실시간 판단</a>
+      <a href="/allocation" aria-current="page">자산 배분</a>
+      <a href="/rebalance">리밸런싱</a>
+      <a href="/settings">설정</a>
+    </div>
+  </nav>
+  <header class="hero compact-hero">
+    <div>
+      <h1>목표 자산 배분과 모의투자</h1>
+      <p>성향에 맞는 자산 배분을 정하고, <strong>실제 주문 없이</strong> 가상 계좌로 먼저 굴려 봅니다. 결과가 괜찮을 때만 실계좌 리밸런싱 목표로 적용하세요.</p>
+    </div>
+  </header>
+  <p id="al-message" role="status" aria-live="polite"></p>
+
+  <section aria-labelledby="al-survey-title">
+    <h2 id="al-survey-title">1. 투자 성향 설문</h2>
+    <p class="helper">다섯 문항에 답하면 안정형·중립형·적극형 중 하나의 배분안을 추천합니다. 추천은 출발점일 뿐이고, 아래에서 비중과 종목을 바꿀 수 있습니다.</p>
+    <form id="al-survey">
+      <div id="al-questions"></div>
+      <button type="submit">추천 받기</button>
+    </form>
+    <div id="al-recommendation" class="rb-after" hidden></div>
+  </section>
+
+  <section aria-labelledby="al-mix-title">
+    <div class="rb-heading">
+      <h2 id="al-mix-title">2. 목표 자산 배분</h2>
+      <span id="al-applied" class="chip"></span>
+    </div>
+    <p class="helper">자산군 비중 합계는 100%입니다. 한 자산군에 종목이 여러 개면 비중을 똑같이 나눕니다. 기본 종목은 모두 국내 상장 ETF라 원화만으로 살 수 있습니다.</p>
+    <form id="al-form">
+      <div id="al-sleeves" class="al-sleeves"></div>
+      <p id="al-total" class="al-total" aria-live="polite"></p>
+      <div class="rb-settings-grid">
+        <label>리밸런싱 기준: 자산군 이탈 폭 (±%p)<input name="drift_band_pct" type="number" min="1" max="20" step="0.5" value="5" required></label>
+        <label>정기 점검 주기 (개월)<input name="review_months" type="number" min="1" max="12" step="1" value="3" required></label>
+      </div>
+      <p class="muted">어느 자산군이든 목표에서 이탈 폭보다 많이 벗어나거나, 마지막 리밸런싱 뒤 점검 주기가 지나면 리밸런싱 필요로 봅니다.</p>
+      <p class="rb-approve-row"><button type="submit">배분 저장</button> <button type="button" id="al-apply" class="outlined">실계좌 리밸런싱 목표로 적용…</button></p>
+    </form>
+    <div id="al-targets" class="rb-after" hidden></div>
+  </section>
+
+  <section aria-labelledby="al-check-title">
+    <div class="rb-heading">
+      <h2 id="al-check-title">3. 실계좌 비중 점검</h2>
+      <button type="button" id="al-check">토스 계좌 비중 점검</button>
+    </div>
+    <p class="muted">토스 계좌를 읽기만 하고 주문은 보내지 않습니다.</p>
+    <div id="al-check-result" hidden></div>
+  </section>
+
+  <section aria-labelledby="al-paper-title">
+    <div class="rb-heading">
+      <h2 id="al-paper-title">4. 모의투자</h2>
+      <span id="al-paper-chip" class="chip"></span>
+    </div>
+    <p class="helper">가상 계좌가 저장한 배분(없으면 리밸런싱 목표)을 따라 실계좌와 같은 방식으로 주문을 계산합니다. 시세만 토스에서 읽고, 체결은 지정가와 수수료·거래세로 가상 처리합니다. 장 운영 시간에만 체결하며 실제 주문은 절대 보내지 않습니다.</p>
+    <div id="al-paper-empty">
+      <p>아직 모의투자 계좌가 없습니다.</p>
+    </div>
+    <div id="al-paper" hidden>
+      <div id="al-perf" class="al-perf"></div>
+      <figure class="al-chart-wrap">
+        <svg id="al-chart" viewBox="0 0 600 180" role="img" aria-labelledby="al-chart-title"><title id="al-chart-title">모의 계좌와 비교 지수의 누적 수익률</title></svg>
+        <figcaption class="muted"><span class="al-key al-key-nav"></span>모의 계좌 <span class="al-key al-key-bench"></span>비교 지수 (시작 = 0%)</figcaption>
+      </figure>
+      <div id="al-paper-drift"></div>
+      <p class="rb-approve-row"><button type="button" id="al-paper-run">모의 리밸런싱 실행</button> <button type="button" id="al-paper-refresh" class="outlined">평가금액 갱신</button></p>
+      <h3>보유 종목</h3>
+      <div class="table-wrap">
+        <table class="al-holdings">
+          <caption class="sr-only">모의 계좌 보유 종목</caption>
+          <thead><tr><th scope="col">종목</th><th scope="col">수량</th><th scope="col">평균가</th><th scope="col">현재가</th></tr></thead>
+          <tbody id="al-holdings"></tbody>
+        </table>
+      </div>
+      <p id="al-cash" class="muted"></p>
+      <form id="al-options" class="rb-after">
+        <h3>자동 실행과 한도</h3>
+        <label class="rb-confirm"><input type="checkbox" name="auto"> <span>장중에 <span id="al-interval">30</span>분마다 모의 리밸런싱 자동 실행</span></label>
+        <label class="rb-confirm"><input type="checkbox" name="use_limits"> 자동 승인 모드와 같은 한도 적용 (실계좌 위임 전 미리 검증)</label>
+        <div class="rb-settings-grid" id="al-limits">
+          <label>1회 한도 (원)<input name="per_run_krw" type="number" min="10000" max="20000000" step="10000" value="500000"></label>
+          <label>일일 한도 (원)<input name="daily_krw" type="number" min="10000" max="50000000" step="10000" value="1500000"></label>
+          <label>최소 현금 KRW (원)<input name="min_cash_krw" type="number" min="0" step="10000" value="200000"></label>
+          <label>최소 현금 USD ($)<input name="min_cash_usd" type="number" min="0" step="1" value="0"></label>
+        </div>
+        <button type="submit">설정 저장</button>
+      </form>
+      <h3>최근 모의 실행</h3>
+      <ul id="al-runs" class="rb-runs"></ul>
+      <details>
+        <summary>모의 체결 내역</summary>
+        <ul id="al-trades" class="rb-runs"></ul>
+      </details>
+    </div>
+    <details id="al-start-box" open>
+      <summary id="al-start-summary">모의투자 시작</summary>
+      <form id="al-start">
+        <div class="rb-settings-grid">
+          <label>시작 금액 (원)<input name="start_krw" type="number" min="100000" step="100000" value="10000000" required></label>
+          <label>시작 달러 ($)<input name="start_usd" type="number" min="0" step="1" value="0" required></label>
+          <label>비교 지수 종목<input name="benchmark" value="069500" maxlength="12" required></label>
+        </div>
+        <p class="muted">비교 지수 기본값은 KODEX 200(069500)입니다. 미국 시장과 비교하려면 360750(TIGER 미국S&amp;P500)을 넣으세요.</p>
+        <button type="submit" id="al-start-button">모의 계좌 시작</button>
+      </form>
+    </details>
+  </section>
+
+  <section aria-labelledby="st-title" id="strategies">
+    <div class="rb-heading">
+      <h2 id="st-title">5. 전략 모의투자 비교</h2>
+      <span id="st-chip" class="chip"></span>
+    </div>
+    <p class="helper">백테스트에서 고른 전략을 전략마다 따로 둔 가상 계좌로 나란히 굴립니다. 매달 첫 거래일 장중에 전날 종가로 신호를 계산하고(네이버 금융), 토스 시세로 가상 체결합니다. 실제 주문은 보내지 않습니다.</p>
+    <p id="st-job" role="status" aria-live="polite"></p>
+    <div id="st-empty"><p>아직 전략 모의투자를 시작하지 않았습니다.</p></div>
+    <div id="st-body" hidden>
+      <div class="table-wrap">
+        <table class="st-table">
+          <caption class="sr-only">전략별 성과와 비교 지수</caption>
+          <thead><tr><th scope="col">전략</th><th scope="col">평가금액</th><th scope="col">수익률</th><th scope="col">코스피</th><th scope="col">S&amp;P500</th><th scope="col">최대 낙폭</th><th scope="col">체결 / 비용</th></tr></thead>
+          <tbody id="st-rows"></tbody>
+        </table>
+      </div>
+      <figure class="al-chart-wrap">
+        <svg id="st-chart" viewBox="0 0 600 200" role="img" aria-labelledby="st-chart-title"><title id="st-chart-title">전략별 누적 수익률과 코스피</title></svg>
+        <figcaption id="st-legend" class="muted"></figcaption>
+      </figure>
+      <p id="st-signal" class="muted"></p>
+      <p class="rb-approve-row"><button type="button" id="st-run">지금 신호 계산하고 리밸런싱</button> <button type="button" id="st-refresh" class="outlined">평가금액 갱신</button></p>
+      <label class="rb-confirm"><input type="checkbox" id="st-auto"> <span>매달 첫 거래일에 자동 리밸런싱 (장중 <span id="st-interval">30</span>분마다 확인)</span></label>
+      <div id="st-details"></div>
+    </div>
+    <details id="st-start-box" open>
+      <summary id="st-start-summary">전략 모의투자 시작</summary>
+      <form id="st-start">
+        <div class="rb-settings-grid">
+          <label>전략별 시작 금액 (원)<input name="start_krw" type="number" min="1000000" step="1000000" value="10000000" required></label>
+        </div>
+        <label class="rb-confirm"><input type="checkbox" name="auto" checked> 매달 자동 리밸런싱</label>
+        <button type="submit" id="st-start-button">전략 모의투자 시작</button>
+      </form>
+    </details>
+  </section>
+</main>
+<script src="/static/allocation.js?v=2" defer></script>
+<script src="/static/strategies.js?v=3" defer></script>
+<script src="/static/workspace.js?v=allocation" defer></script>
+<script src="/static/auth.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>InvestPilot · 실시간 판단</title>
+  <link rel="stylesheet" href="/static/material.css?v=monochrome">
+  <link rel="stylesheet" href="/static/workspace.css?v=monochrome">
+  <link rel="stylesheet" href="/static/live-watch.css?v=holding-context">
+</head>
+<body>
+<main>
+  <nav class="appbar" aria-label="주요 메뉴">
+    <a class="brand" href="/">Invest<span>Pilot</span></a>
+    <div class="nav-links">
+      <a href="/">대시보드</a>
+      <a href="/live-watch" aria-current="page">실시간 판단</a>
+      <a href="/settings">설정</a>
+    </div>
+  </nav>
+  <header class="hero compact-hero watch-hero">
+    <div><h1>실시간 매매 판단</h1><p>토스 보유종목의 매도 검토 기준과 추세를 봅니다.</p></div>
+    <a class="watch-news-link" href="/#news-area">뉴스·일정</a>
+  </header>
+  <div class="watch-switch" role="group" aria-label="종목 목록">
+    <button type="button" aria-controls="watch-sell-panel" aria-pressed="true">매도 검토</button>
+    <button type="button" aria-controls="watch-holding-panel" aria-pressed="false">내 보유</button>
+  </div>
+  <section class="watch-status" aria-label="시세 연결">
+    <span id="watch-status" role="status">시세 연결 확인 중…</span>
+    <div class="watch-actions"><button id="watch-refresh" type="button" class="outlined">보유종목 갱신</button><a href="/settings">토스 연결 설정</a></div>
+  </section>
+  <p id="watch-error" role="alert"></p>
+  <section id="real-orders" class="real-orders" aria-labelledby="real-orders-title" hidden>
+    <div class="real-orders-heading">
+      <h2 id="real-orders-title">실주문 승인</h2>
+      <span id="real-orders-state" class="chip"></span>
+    </div>
+    <p class="helper">매수 신호·매도 검토 신호가 뜨면 주문 제안을 만듭니다. <strong>승인을 눌러야만</strong> 토스로 지정가 주문을 보냅니다. 제안은 5분 뒤 만료되고, 정규장 09:00~15:20에만 승인할 수 있습니다.</p>
+    <p id="real-orders-message" role="status"></p>
+    <ul id="real-orders-proposals" class="real-orders-list"></ul>
+    <details class="quiet-details">
+      <summary>최근 실주문 · 설정</summary>
+      <ul id="real-orders-history" class="real-orders-list"></ul>
+      <form id="real-orders-settings" class="real-orders-settings">
+        <label class="real-orders-toggle"><input name="enabled" type="checkbox"> 이 계정에서 실주문 승인 모드 사용</label>
+        <label>주문당 한도 (원)<input name="per_order_krw" type="number" min="10000" max="5000000" step="10000" required></label>
+        <label>하루 매수 한도 (원)<input name="daily_buy_krw" type="number" min="10000" max="20000000" step="10000" required></label>
+        <button type="submit" class="outlined">설정 저장</button>
+      </form>
+    </details>
+  </section>
+  <section id="watch-sell-panel" class="watch-panel" aria-labelledby="sell-title">
+    <h2 id="sell-title">매도 검토</h2>
+    <p>아래 보유종목에 <strong>매도 검토 기준가</strong>를 입력하고 저장하세요. 장중 5분봉 종가가 기준가 이하로 마감하면 상단에 표시됩니다. 실주문 승인 모드를 켠 경우에도 직접 승인한 주문만 전송됩니다.</p>
+    <h3>매도 검토 신호</h3>
+    <p id="sell-note" role="status">보유종목과 시세를 확인하는 중입니다.</p>
+    <ul id="watch-sell" class="watch-sell-list"></ul>
+    <div id="sell-setup" hidden>
+      <h3>보유종목 기준가 설정</h3>
+      <div id="sell-holdings-slot"></div>
+    </div>
+  </section>
+  <section id="watch-holding-panel" class="watch-panel" aria-labelledby="holdings-title" hidden>
+    <h2 id="holdings-title">내 토스 보유종목</h2>
+    <p id="holding-note">연결된 토스 계좌에서 가져옵니다.</p>
+    <p id="holding-assessment-summary" hidden></p>
+    <div id="holding-slot"><div id="watch-holdings" class="watch-grid"></div></div>
+  </section>
+  <details class="quiet-details watch-help">
+    <summary>판단 기준</summary>
+    <p>보유 상태는 시세, 20일선, 최근 20거래일 수익률과 저장한 매도 검토 기준가를 사용합니다. 장중 이탈이 확인되거나 단기 추세가 약하면 위험, 기준가에 가깝거나 20일선에서 멀어지면 주의, 20일선과 20거래일 수익률이 함께 양호하면 추세 양호로 표시합니다. 기업 실적과 계좌 내 비중은 이 평가에 포함되지 않습니다.</p>
+    <p>매도 검토는 토스 보유종목의 5분봉 종가가 설정한 매도 검토 기준가 이하일 때 표시됩니다.</p>
+    <p>기술적 위치는 최근 최대 60거래일의 저점~고점을 다섯 구간으로 나눈 값입니다. 낮은 순서대로 발·무릎·허리·어깨·머리로 표시합니다.</p>
+    <p>한국 시간 평일 09:00~15:30의 체결을 관찰합니다. 연결 시작·재연결 직후의 부분 봉은 제외합니다. 기준은 직접 설정합니다. 국내 숫자 6자리 종목은 실시간 판단을 제공하고, 그 외 종목은 조회 현재가와 일봉을 표시합니다.</p>
+  </details>
+</main>
+<template id="sell-item">
+  <li>
+    <div>
+      <h3 data-sell="name"></h3>
+      <p data-sell="reason"></p>
+      <small data-sell="time"></small>
+    </div>
+    <div class="watch-sell-prices">
+      <strong data-sell="price"></strong>
+      <small data-sell="position"></small>
+      <a data-sell="holding">기준가 수정</a>
+    </div>
+  </li>
+</template>
+<template id="watch-card">
+  <article class="card watch-card">
+    <header class="watch-card-header">
+      <div><h2 data-field="name"></h2><small data-field="symbol"></small></div>
+      <div class="watch-price"><strong data-field="price"></strong><small data-field="time"></small></div>
+    </header>
+    <div data-field="holding-assessment" class="watch-assessment" hidden>
+      <strong data-field="assessment-status" class="chip"></strong>
+      <p data-field="assessment-reason"></p>
+    </div>
+    <details data-field="holding-context" class="watch-context" hidden>
+      <summary>업종 비교·최근 공시</summary>
+      <p data-field="context-status" role="status"></p>
+      <div data-field="context-results" hidden>
+        <h3>업종 비교</h3>
+        <p data-field="sector-note"></p>
+        <table data-field="sector-table" aria-label="종목과 동일 업종 비교 수익률" hidden>
+          <thead><tr><th scope="col">기간</th><th scope="col">종목</th><th scope="col">업종 표본</th><th scope="col">차이</th></tr></thead>
+          <tbody data-field="sector-rows"></tbody>
+        </table>
+        <small data-field="sector-basis"></small>
+        <h3>최근 30일 공시</h3>
+        <p data-field="filing-note"></p>
+        <ul data-field="filing-list"></ul>
+      </div>
+    </details>
+    <div data-field="buy-range" class="watch-buy-range" hidden>
+      <div class="watch-buy-heading">
+        <h3>매수 검토 가격 범위</h3>
+        <span class="chip" data-field="buy-position"></span>
+      </div>
+      <strong data-field="buy-prices"></strong>
+      <small data-field="buy-basis"></small>
+    </div>
+    <div data-field="sell-range" class="watch-buy-range" hidden>
+      <div class="watch-buy-heading">
+        <h3>하락 시 매도 검토선</h3>
+        <button type="button" class="outlined" data-field="sell-apply">기준가에 입력</button>
+      </div>
+      <strong data-field="sell-price"></strong>
+      <small data-field="sell-basis"></small>
+    </div>
+    <div data-field="target-range" class="watch-buy-range" hidden>
+      <div class="watch-buy-heading">
+        <h3>상승 시 매도 검토가 (익절 참고)</h3>
+      </div>
+      <strong data-field="target-price"></strong>
+      <small data-field="target-basis"></small>
+    </div>
+    <dl class="watch-level">
+      <div data-field="account"><dt>평단 대비</dt><dd data-field="pnl"></dd></div>
+      <div><dt>가격 위치</dt><dd data-field="range"></dd></div>
+      <div><dt>20일선 대비</dt><dd data-field="trend"></dd></div>
+    </dl>
+    <p data-field="selection" class="helper"></p>
+    <div class="watch-judgment">
+      <strong data-field="action" class="chip" aria-live="polite"></strong>
+      <p data-field="reason"></p>
+      <small data-field="bar"></small>
+    </div>
+    <form class="watch-form">
+      <label class="watch-entry-field">매수 신호 기준가 (원)<input name="entry" type="number" min="1" max="100000000" step="1"></label>
+      <label>매도 검토 기준가 (원)<input name="exit" type="number" min="1" max="100000000" step="1"></label>
+      <button type="submit" class="outlined">기준가 저장</button>
+      <p data-field="message" role="status"></p>
+    </form>
+    <details>
+      <summary>판단 변경 기록</summary>
+      <ul data-field="history"></ul>
+    </details>
+  </article>
+</template>
+<template id="real-order-item">
+  <li>
+    <div>
+      <h3 data-order="title"></h3>
+      <p data-order="detail"></p>
+      <small data-order="meta"></small>
+    </div>
+    <div class="real-orders-actions">
+      <label data-order="quantity-field">수량<input data-order="quantity" type="number" min="1" step="1"></label>
+      <button type="button" data-order="approve">승인하고 주문</button>
+      <button type="button" class="outlined" data-order="dismiss">거절</button>
+      <button type="button" class="outlined" data-order="refresh">상태 확인</button>
+      <button type="button" class="outlined" data-order="cancel">주문 취소</button>
+    </div>
+  </li>
+</template>
+<script src="/static/real-orders.js?v=1" defer></script>
+<script src="/static/live-watch.js?v=holding-context-real-orders" defer></script>
+<script src="/static/workspace.js?v=monochrome" defer></script>
+<script src="/static/auth.js" defer></script>
+</body>
+</html>

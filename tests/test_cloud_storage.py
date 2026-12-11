@@ -1,0 +1,115 @@
+"""Real PostgreSQL integration tests. Run only against a disposable local DB."""
+import os
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
+import pytest
+from app.auth import AuthStore, LoginFailed, RateLimited
+from app.engine import Engine
+from app.storage import SCHEMAS, Database, postgres_sql
+
+
+def test_bind_markers_preserve_literals():
+    assert postgres_sql("SELECT '?' AS literal, ? AS parameter") == "SELECT '?' AS literal, %s AS parameter"
+
+
+def test_public_database_requires_tls(monkeypatch, tmp_path):
+    monkeypatch.setenv('INVESTPILOT_DATABASE_URL', 'postgresql://user:secret@public.example/db?sslmode=disable')
+    with pytest.raises(ValueError, match='TLS'):
+        Database(tmp_path/'local.db', 'auth')
+    assert not (tmp_path/'local.db').exists()
+
+
+@pytest.fixture
+def cloud(monkeypatch):
+    url = os.getenv('INVESTPILOT_TEST_POSTGRES_URL')
+    if not url: pytest.skip('Disposable PostgreSQL not configured')
+    if urlsplit(url).hostname not in ('localhost', '127.0.0.1', '::1'):
+        pytest.fail('Integration tests must never run against a cloud production DB')
+    import psycopg
+    with psycopg.connect(url) as db:
+        for schema in SCHEMAS.values():
+            db.execute(f'DROP SCHEMA IF EXISTS {schema} CASCADE')
+    monkeypatch.setenv('INVESTPILOT_DATABASE_URL', url)
+    return url
+
+
+def test_owner_sessions_and_rate_limits_persist(cloud, tmp_path):
+    first = AuthStore(tmp_path/'first.db')
+    first.configure('admin', 'test-owner-password-123')
+    token = first.login('admin', 'test-owner-password-123', 'good', 3600)
+    second = AuthStore(tmp_path/'different.db')
+    assert second.authenticate(token) == 'admin'
+    def attempt(_):
+        try: second.login('admin', 'wrong', 'bad', 3600)
+        except (LoginFailed, RateLimited) as exc: return type(exc)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(attempt, range(10)))
+    assert results.count(LoginFailed) == 5
+    assert results.count(RateLimited) == 5
+    second.revoke(token)
+    assert first.authenticate(token) is None
+    assert not (tmp_path/'first.db').exists()
+
+
+def test_market_ticks_and_categories_are_shared_across_instances(cloud, tmp_path):
+    first = Engine(tmp_path/'one.db')
+    second = Engine(tmp_path/'two.db')
+    first.market_tick('peer', 100, datetime.now(timezone.utc).isoformat())
+    assert second.market_history('peer')[0]['price'] == 100
+    first.assign_categories(['005930'], '반도체')
+    assert Engine(tmp_path/'restart.db').categories()['005930'] == '반도체'
+
+
+def test_remote_transaction_rolls_back(cloud, tmp_path):
+    engine = Engine(tmp_path/'paper.db')
+    with pytest.raises(RuntimeError):
+        with engine.db() as db:
+            db.execute("UPDATE settings SET value=? WHERE key='categories'", ('{"005930": "x"}',))
+            raise RuntimeError('abort')
+    assert engine.categories() == {}
+
+
+def test_parameterized_news(cloud, tmp_path):
+    engine = Engine(tmp_path/'paper.db')
+    key = "malicious'); DROP TABLE news; --"
+    engine.news(key, 'test title', 'https://example.com', '')
+    assert engine.get_news(key)['id'] == key
+
+
+def test_encrypted_settings_persist_in_postgres(cloud,tmp_path):
+    from cryptography.fernet import Fernet
+    from app.settings import SettingsStore
+    key=Fernet.generate_key()
+    first=SettingsStore(tmp_path/'one-settings.db',key)
+    value=dict(client_id='synthetic-client',client_secret='synthetic-secret',account_seq='synthetic-account',stream_enabled=False)
+    first.save(value)
+    second=SettingsStore(tmp_path/'two-settings.db',key)
+    assert second.load()==value
+    with second.database.db() as db:
+        payload=db.execute("SELECT payload FROM account_integration_settings WHERE user_id='owner'").fetchone()['payload']
+    assert 'synthetic-secret' not in payload and 'synthetic-account' not in payload
+    assert not (tmp_path/'one-settings.db').exists()
+
+
+def test_account_namespaces_and_credentials_persist_separately(cloud,tmp_path):
+    from cryptography.fernet import Fernet
+    from app.settings import SettingsStore
+    auth=AuthStore(tmp_path/'auth.db');auth.configure('admin','admin-cloud-test-password')
+    auth.add_user('second','second-cloud-test-password')
+    user_id=auth.user_id('second')
+    token=auth.login('second','second-cloud-test-password','account-isolation',3600)
+    assert AuthStore(tmp_path/'restart.db').authenticate(token)=='second'
+    key=Fernet.generate_key();store=SettingsStore(tmp_path/'settings.db',key)
+    store.save({'client_id':'owner','client_secret':'owner-key'})
+    store.save({'client_id':'second','client_secret':'second-key'},user_id)
+    restored=SettingsStore(tmp_path/'restored-settings.db',key)
+    assert restored.load()['client_secret']=='owner-key'
+    assert restored.load(user_id)['client_secret']=='second-key'
+    first=Engine(tmp_path/'first.db')
+    second=Engine(tmp_path/'second.db',tenant=user_id)
+    first.assign_categories(['005930'],'owner-category')
+    assert second.categories().get('005930')!='owner-category'
+    second.assign_categories(['005930'],'second-category')
+    assert first.categories()['005930']=='owner-category'
+    assert Engine(tmp_path/'restored-second.db',tenant=user_id).categories()['005930']=='second-category'

@@ -1,0 +1,2 @@
+# Compatibility entrypoint; MCP dependencies are included in the web installation.
+-r requirements.txt
