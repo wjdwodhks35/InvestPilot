@@ -7,6 +7,8 @@
 .watch-card h2 { margin: 0; }
 .watch-price { text-align: right; }
 .watch-price strong { display: block; font-size: 1.4rem; font-variant-numeric: tabular-nums; }
+.watch-price-line { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-end; gap: .25rem .6rem; }
+.watch-avg-price { color: #8a8a8a; font-size: 1rem; font-weight: 500; font-variant-numeric: tabular-nums; }
 .watch-card small { color: #525252; }
 .watch-judgment { margin-block: 1rem; padding: 1rem; background: #f2f2f2; border-radius: 12px; }
 .watch-judgment p { margin-block: .5rem .25rem; }

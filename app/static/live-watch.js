@@ -203,6 +203,9 @@ function render(item) {
     field("name").textContent = item.name;
     node.querySelector("form").hidden = !item.stream_supported;
     field("price").textContent = formatPrice(item.price, item.currency);
+    const showAverage = item.group === "holding" && item.average != null;
+    field("avg-price").hidden = !showAverage;
+    field("avg-price").textContent = showAverage ? `평단 ${formatPrice(item.average, item.currency)}` : "";
     field("time").textContent = item.at
         ? `${item.fresh ? "실시간 체결" : "조회 시세"} · ${time.format(new Date(item.at))}`
         : item.price == null ? "시세 대기" : "계좌 조회 가격";
