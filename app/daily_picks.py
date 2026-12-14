@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 SENT_KEY = "telegram_daily_picks"
 SEND_FROM, SEND_UNTIL = time(8, 40), time(12, 0)   # KST; before the 09:00 open
 CHECK_SECONDS = 60
-TOP = 5
+TOP = 3   # candidates shown per list (user asked for the best 3 only)
 WEEKDAYS = "월화수목금토일"
 _cache = {}   # KST date -> today's sector ranking (one Naver fetch per day)
 
@@ -123,7 +123,7 @@ def build(now, sector, link, signal, base_url="", sector_error=None):
         lines.append("🧭 실계좌 전략 연동이 꺼져 있습니다. 리밸런싱 화면에서 켤 수 있습니다.")
 
     info = ((signal or {}).get("info") or {}).get("sector_value") or {}
-    picks = info.get("value") or []
+    picks = (info.get("value") or [])[:TOP]
     if picks and (signal or {}).get("month") == month:
         lines += ["", f"💎 가치+퀄리티 상위 {len(picks)} (이번 달 신호, {signal['date']} 계산)"]
         for rank, pick in enumerate(picks, start=1):

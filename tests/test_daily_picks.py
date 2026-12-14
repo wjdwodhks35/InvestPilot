@@ -46,9 +46,9 @@ def report(engine, now=MORNING):
 def test_ranking_matches_strategy_top_sectors(engine):
     text = report(engine)
     assert text.startswith("[오늘의 추천 종목] 12월 11일(금)")
-    assert "섹터 모멘텀 상위 5" in text and "시장 폭 43% (14개 중 6개가 200일선 위)" in text
+    assert "섹터 모멘텀 상위 3" in text and "시장 폭 43% (14개 중 6개가 200일선 위)" in text
     from tests.test_strategy_paper import sector_history
-    top = st.top(sector_history(), 5)
+    top = st.top(sector_history(), 3)
     order = [text.index(f"({code})") for code in top]
     assert order == sorted(order)
     assert "실계좌 전략 연동이 꺼져 있습니다" in text
@@ -63,7 +63,8 @@ def test_linked_targets_crash_state_and_value_picks(engine):
     text = report(engine)
     assert "실계좌가 따르는 전략: 균형형 50 + S&P500 50 (계좌의 20%)" in text
     assert "(360750) 목표 10%" in text and "급락 규칙: 정상" in text
-    assert "가치+퀄리티 상위 10 (이번 달 신호, 2026-12-01 계산)" in text and "PER " in text
+    assert "가치+퀄리티 상위 3 (이번 달 신호, 2026-12-01 계산)" in text and "PER " in text
+    assert "\n3. " in text and "\n4. " not in text   # only the best 3 per list
 
 
 def test_value_picks_from_an_old_month_are_not_shown(engine):
