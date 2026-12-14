@@ -6,7 +6,7 @@
   <title>InvestPilot · 실시간 판단</title>
   <link rel="stylesheet" href="/static/material.css?v=monochrome">
   <link rel="stylesheet" href="/static/workspace.css?v=monochrome">
-  <link rel="stylesheet" href="/static/live-watch.css?v=holding-context">
+  <link rel="stylesheet" href="/static/live-watch.css?v=avg-price">
 </head>
 <body>
 <main>
@@ -93,7 +93,7 @@
   <article class="card watch-card">
     <header class="watch-card-header">
       <div><h2 data-field="name"></h2><small data-field="symbol"></small></div>
-      <div class="watch-price"><strong data-field="price"></strong><small data-field="time"></small></div>
+      <div class="watch-price"><div class="watch-price-line"><span data-field="avg-price" class="watch-avg-price" title="내 평단가" hidden></span><strong data-field="price"></strong></div><small data-field="time"></small></div>
     </header>
     <div data-field="holding-assessment" class="watch-assessment" hidden>
       <strong data-field="assessment-status" class="chip"></strong>
@@ -178,7 +178,7 @@
   </li>
 </template>
 <script src="/static/real-orders.js?v=1" defer></script>
-<script src="/static/live-watch.js?v=holding-context-real-orders" defer></script>
+<script src="/static/live-watch.js?v=avg-price" defer></script>
 <script src="/static/workspace.js?v=monochrome" defer></script>
 <script src="/static/auth.js" defer></script>
 </body>
