@@ -22,6 +22,7 @@ def engine(tmp_path, monkeypatch):
     e = Engine(tmp_path / "p.db")
     ro.save_settings(e, ro.RealOrderSettings(enabled=True))
     rb.save_settings(e, rb.RebalanceSettings(targets=TARGETS, max_plan_krw=5_000_000))
+    auto.save_confirm(e, False)   # most tests cover sending; Telegram approval has its own tests
     return e
 
 
@@ -220,6 +221,11 @@ def test_api_mandate_stop_run_and_reconcile(tmp_path, monkeypatch):
         assert entry["outcome"] == "skipped" and "INVESTPILOT_AUTO_REBALANCE" in entry["reason"] and fake.sent == []
         monkeypatch.setenv("INVESTPILOT_AUTO_REBALANCE", "true")
         assert client.get("/api/rebalance/auto/overview").json()["on"] is True
+        # Telegram approval is on by default; without a connected bot nothing is sent.
+        assert client.get("/api/rebalance").json()["auto"]["confirm"] is True
+        entry = client.post("/api/rebalance/auto/run").json()
+        assert entry["outcome"] == "halted" and "텔레그램" in entry["reason"] and fake.sent == []
+        assert client.post("/api/rebalance/auto/confirm", json={"telegram": False}).json() == {"confirm": False}
         entry = client.post("/api/rebalance/auto/run").json()
         # Default 1회 한도 ₩500,000: 7 shares of 005930 at ₩70,000; nothing left for the buy.
         assert entry["outcome"] == "sent" and [b["quantity"] for _, _, b in fake.sent] == ["7"]
@@ -227,7 +233,7 @@ def test_api_mandate_stop_run_and_reconcile(tmp_path, monkeypatch):
         assert client.post("/api/rebalance/auto/stop").json()["status"] == "stopped"
         entry = client.post("/api/rebalance/auto/run").json()
         assert entry["outcome"] == "skipped" and "정지" in entry["reason"] and len(fake.sent) == 1
-        assert [r["outcome"] for r in client.get("/api/rebalance").json()["auto"]["runs"]] == ["skipped", "sent", "skipped"]
+        assert [r["outcome"] for r in client.get("/api/rebalance").json()["auto"]["runs"]] == ["skipped", "sent", "halted", "skipped"]
 
 
 def test_protected_symbols_need_a_new_mandate_and_are_not_traded(engine):
@@ -334,3 +340,77 @@ def test_loop_checks_soon_after_start_then_every_interval(monkeypatch):
         asyncio.run(looper.loop())
     assert sleeps == [auto.STARTUP_DELAY_SECONDS, auto.interval_minutes() * 60, auto.interval_minutes() * 60]
     assert len(calls) == 2
+
+
+class Asks:
+    def __init__(self, fail=False):
+        self.sent, self.fail = [], fail
+
+    async def __call__(self, text, proposal_id):
+        if self.fail:
+            raise RuntimeError("telegram down")
+        self.sent.append((text, proposal_id))
+
+
+def run_asking(broker, engine, ask, now=NOW):
+    return asyncio.run(auto.run_once(broker, engine, now, inline, ask=ask))
+
+
+def test_telegram_approval_asks_first_then_sends_only_after_approve(engine):
+    auto.save_confirm(engine, True)
+    broker, ask = FakeBroker(), Asks()
+    mandate(engine, broker)
+    entry = run_asking(broker, engine, ask)
+    assert entry["outcome"] == "proposed" and broker.sent == [] and len(ask.sent) == 1
+    text, pid = ask.sent[0]
+    assert "승인 요청" in text and "005930" in text and "매도 17주" in text and "000660" in text
+    # The next check waits instead of asking again.
+    later = NOW + timedelta(minutes=15)
+    broker.quote_time = later
+    assert run_asking(broker, engine, ask, later)["outcome"] == "waiting" and len(ask.sent) == 1
+    reply = asyncio.run(auto.decide(broker, engine, pid, "approve", later, inline, ask))
+    assert "주문을 보냈습니다" in reply
+    assert [(b["symbol"], b["side"]) for _, _, b in broker.sent] == [("005930", "SELL"), ("000660", "BUY")]
+    assert auto.load_proposal(engine)["status"] == "approved"
+    # A second press is refused.
+    assert "이미 승인한" in asyncio.run(auto.decide(broker, engine, pid, "approve", later, inline, ask))
+
+
+def test_hold_and_unanswered_requests_skip_the_day_and_ask_next_day(engine):
+    auto.save_confirm(engine, True)
+    broker, ask = FakeBroker(), Asks()
+    mandate(engine, broker)
+    run_asking(broker, engine, ask)
+    pid = ask.sent[0][1]
+    assert "보류했습니다" in asyncio.run(auto.decide(broker, engine, pid, "hold", NOW, inline, ask))
+    later = NOW + timedelta(minutes=30)
+    broker.quote_time = later
+    entry = run_asking(broker, engine, ask, later)
+    assert entry["outcome"] == "held" and broker.sent == [] and len(ask.sent) == 1
+    # Unanswered past the deadline: also skipped for the day, and a late press is refused.
+    auto.save_proposal(engine, {**auto.load_proposal(engine), "status": "pending"})
+    late = NOW + timedelta(minutes=auto.PROPOSAL_MINUTES + 1)
+    assert "만료" in asyncio.run(auto.decide(broker, engine, pid, "approve", late, inline, ask))
+    broker.quote_time = late
+    assert run_asking(broker, engine, ask, late)["outcome"] == "held" and broker.sent == []
+    # Next trading day: ask again.
+    stored = auto.load_proposal(engine)
+    auto.save_proposal(engine, {**stored, "date": "2000-01-01"})
+    assert run_asking(broker, engine, ask, late)["outcome"] == "proposed" and len(ask.sent) == 2
+
+
+def test_approval_needed_but_telegram_unavailable_sends_nothing(engine):
+    auto.save_confirm(engine, True)
+    broker = FakeBroker()
+    mandate(engine, broker)
+    for ask in (None, Asks(fail=True)):
+        entry = run_asking(broker, engine, ask)
+        assert entry["outcome"] == "halted" and "텔레그램" in entry["reason"] and broker.sent == []
+    assert auto.load_proposal(engine) is None
+    assert auto.report(entry) and "텔레그램" in auto.report(entry)
+
+
+def test_unknown_request_id_is_refused(engine):
+    broker = FakeBroker()
+    assert "유효하지 않습니다" in asyncio.run(auto.decide(broker, engine, "0" * 32, "approve", NOW, inline))
+    assert broker.sent == []

@@ -24,6 +24,8 @@ def engine(tmp_path, monkeypatch):
     monkeypatch.setattr(FakeNaver, "kospi", None)
     e = Engine(tmp_path / "l.db")
     rb.save_settings(e, rb.RebalanceSettings(targets={"005930": 60}, max_plan_krw=4_000_000))
+    from app import rebalance_auto
+    rebalance_auto.save_confirm(e, False)   # sending paths; Telegram approval: test_rebalance_auto
     return e
 
 

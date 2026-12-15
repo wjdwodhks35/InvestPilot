@@ -29,6 +29,7 @@ def engine(tmp_path, monkeypatch):
     e = Engine(tmp_path / "s.db")
     ro.save_settings(e, ro.RealOrderSettings(enabled=True))
     rb.save_settings(e, rb.RebalanceSettings(targets=TARGETS, max_plan_krw=5_000_000))
+    auto.save_confirm(e, False)   # sending paths; Telegram approval: test_rebalance_auto
     return e
 
 

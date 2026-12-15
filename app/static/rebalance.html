@@ -138,6 +138,7 @@
       <label class="rb-confirm"><input type="checkbox" name="confirm" required> 지금 저장된 목표 비중(전략 연동 따라가기면 앞으로 연동이 쓰는 목표 비중)으로 되돌리는 주문을 위 한도 안에서 승인 없이 보내는 것에 동의합니다.</label>
       <button type="submit">자동 주문 위임</button>
     </form>
+    <label class="rb-confirm"><input type="checkbox" id="rb-auto-confirm"> <span>텔레그램 승인 후 주문: 자동 점검이 주문할 종목을 먼저 텔레그램으로 보내고, ✅ 승인을 누르면 주문, ⏸ 보류를 누르면 그날은 주문하지 않습니다 (30분 안에 답이 없으면 그날은 넘어갑니다)</span></label>
     <p class="rb-approve-row"><button type="button" id="rb-auto-stop" class="outlined">자동 주문 정지</button> <button type="button" id="rb-auto-run" class="outlined">지금 자동 실행</button></p>
     <h3>최근 자동 실행</h3>
     <ul id="rb-auto-runs" class="rb-runs"></ul>

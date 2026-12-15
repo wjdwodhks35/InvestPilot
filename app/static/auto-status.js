@@ -10,7 +10,7 @@
   const detail = box.querySelector('.auto-status-detail');
   const steps = panel.querySelector('.auto-setup-steps');
   const message = panel.querySelector('.auto-setup-message');
-  const outcomes = {sent: '주문을 보냈습니다', skipped: '주문하지 않았습니다', halted: '도중에 멈췄습니다', error: '오류가 났습니다'};
+  const outcomes = {sent: '주문을 보냈습니다', skipped: '주문하지 않았습니다', halted: '도중에 멈췄습니다', error: '오류가 났습니다', proposed: '텔레그램으로 승인을 요청했습니다', waiting: '텔레그램 승인을 기다리는 중입니다', held: '보류했습니다', nothing: '주문할 것이 없었습니다'};
   const time = value => new Date(value).toLocaleString('ko-KR', {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'});
   const node = (tag, cls, text) => { const el = document.createElement(tag); if (cls) el.className = cls; if (text) el.textContent = text; return el; };
   const link = (href, text, external) => { const a = node('a', 'auto-setup-action', text); a.href = href; if (external) { a.target = '_blank'; a.rel = 'noopener'; } return a; };
@@ -97,7 +97,7 @@
     label.textContent = state.on ? '자동 매매 켜짐' : '자동 매매 꺼짐';
     const lines = [];
     if (state.on) {
-      lines.push(`${state.follow ? state.follow + ' 전략을 따라 ' : ''}${state.interval_minutes}분마다 점검합니다 · 위임 만료 ${new Date(state.expires_at).toLocaleDateString('ko-KR')}`);
+      lines.push(`${state.follow ? state.follow + ' 전략을 따라 ' : ''}${state.interval_minutes}분마다 점검합니다${state.confirm ? ' · 주문 전 텔레그램 승인' : ''} · 위임 만료 ${new Date(state.expires_at).toLocaleDateString('ko-KR')}`);
       const last = state.last_run;
       // A skip reason describes the state at that run (e.g. a switch that has since been turned on),
       // so label it as past and say when the next check is.

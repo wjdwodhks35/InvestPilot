@@ -97,7 +97,20 @@ def as_user(user_id):
     finally: current_user.reset(token)
 
 
-auto_rebalancer=rebalance_auto.AutoRebalancer(broker_accounts,lambda user_id: account_runtime.get(user_id)['engine'],as_user,lambda text: notify_strategy_link(text))
+async def ask_auto_approval(text, proposal_id):
+    """Telegram approval request for automatic orders, with 승인/보류 buttons (owner's bot)."""
+    from app.telegram_settings import call
+    if not alert_monitor.alerts_enabled:
+        raise RuntimeError("telegram not configured")
+    buttons = {"inline_keyboard": [[{"text": "✅ 승인", "callback_data": f"rb:ok:{proposal_id}"},
+                                    {"text": "⏸ 보류", "callback_data": f"rb:hold:{proposal_id}"}]]}
+    async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
+        await call(client, alert_monitor.token, "sendMessage", chat_id=alert_monitor.chat_id, text=text,
+                   disable_web_page_preview=True, reply_markup=buttons)
+
+
+auto_rebalancer=rebalance_auto.AutoRebalancer(broker_accounts,lambda user_id: account_runtime.get(user_id)['engine'],as_user,lambda text: notify_strategy_link(text),ask_auto_approval)
+telegram_bot.decide=auto_rebalancer.decide
 paper_rebalancer=paper_rebalance.PaperRebalancer(broker_accounts,lambda user_id: account_runtime.get(user_id)['engine'],as_user)
 strategy_paper_loop=strategy_paper.StrategyPaperLoop(broker_accounts,lambda user_id: account_runtime.get(user_id)['engine'],as_user)
 
@@ -324,8 +337,10 @@ async def rebalance_state(request: Request):
     return {"settings": settings.model_dump(), "server_enabled": real_orders.server_enabled(),
             "account_enabled": order_settings["enabled"], "plan": rebalance.view(plans[0] if plans else None),
             "unresolved": pending, "names": names,
-            "auto": rebalance_auto.status(mandate, runs, settings, key, now,
-                                          await asyncio.to_thread(rebalance_auto.load_link, engine))}
+            "auto": {**rebalance_auto.status(mandate, runs, settings, key, now,
+                                             await asyncio.to_thread(rebalance_auto.load_link, engine)),
+                     "confirm": await asyncio.to_thread(rebalance_auto.confirm_required, engine),
+                     "proposal": await asyncio.to_thread(rebalance_auto.load_proposal, engine)}}
 
 
 @app.get("/api/rebalance/holdings")
@@ -400,7 +415,18 @@ async def rebalance_auto_overview(request: Request):
         key = None
     return rebalance_auto.overview(order_settings["enabled"], mandate, runs, settings, key,
                                    datetime.now(timezone.utc), link, owner=user == "owner",
-                                   account=order_settings)
+                                   account=order_settings,
+                                   confirm=await asyncio.to_thread(rebalance_auto.confirm_required, engine))
+
+
+class AutoConfirmInput(BaseModel):
+    telegram: bool
+
+
+@app.post("/api/rebalance/auto/confirm")
+async def set_rebalance_auto_confirm(data: AutoConfirmInput):
+    """On: automatic orders wait for 승인 in Telegram. Off: they go out within the mandate."""
+    return {"confirm": await asyncio.to_thread(rebalance_auto.save_confirm, engine, data.telegram)}
 
 
 @app.post("/api/rebalance/auto/mandate")
@@ -427,7 +453,7 @@ async def run_rebalance_auto(request: Request):
     account = broker_accounts.get(request_user(request))
     async with account["lock"]:
         return await rebalance_auto.run_once(account["broker"], engine, datetime.now(timezone.utc),
-                                             asyncio.to_thread, trigger="manual")
+                                             asyncio.to_thread, trigger="manual", ask=ask_auto_approval)
 
 
 @app.post("/api/rebalance/plan")

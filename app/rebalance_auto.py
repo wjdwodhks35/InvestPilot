@@ -34,6 +34,9 @@ from app.live_watch import KST, read_setting, write_setting
 
 MANDATE_KEY = "rebalance_mandate"
 RUNS_KEY = "rebalance_auto_runs"
+CONFIRM_KEY = "rebalance_auto_confirm"     # {"telegram": bool}; default on: ask before sending
+PROPOSAL_KEY = "rebalance_auto_proposal"   # the latest Telegram approval request
+PROPOSAL_MINUTES = 30
 RUN_LIMIT = 50
 ZERO = Decimal(0)
 log = logging.getLogger(__name__)
@@ -166,6 +169,67 @@ def stop(engine, now):
     return mandate
 
 
+def confirm_required(engine):
+    """True (default) when automatic orders wait for the owner's Telegram approval."""
+    with engine.db() as connection:
+        return bool(read_setting(connection, CONFIRM_KEY, {"telegram": True}).get("telegram", True))
+
+
+def save_confirm(engine, on):
+    with engine.db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        write_setting(connection, CONFIRM_KEY, {"telegram": bool(on)})
+    return bool(on)
+
+
+def load_proposal(engine):
+    with engine.db() as connection:
+        return read_setting(connection, PROPOSAL_KEY, None)
+
+
+def save_proposal(engine, proposal):
+    with engine.db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        write_setting(connection, PROPOSAL_KEY, proposal)
+    return proposal
+
+
+def answer_proposal(engine, proposal_id, decision, now):
+    """Mark a pending request approved or held. Returns (proposal, None) or (None, reason)."""
+    with engine.db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        proposal = read_setting(connection, PROPOSAL_KEY, None)
+        if not proposal or proposal["id"] != proposal_id:
+            return None, "이 요청은 더 이상 유효하지 않습니다. 새 요청을 기다려 주세요."
+        if proposal["status"] != "pending":
+            done = {"approved": "이미 승인한", "held": "이미 보류한", "expired": "답이 없어 넘어간"}
+            return None, f"{done.get(proposal['status'], '이미 처리한')} 요청입니다."
+        if now >= datetime.fromisoformat(proposal["expires_at"]):
+            proposal["status"] = "expired"
+            write_setting(connection, PROPOSAL_KEY, proposal)
+            return None, f"요청 후 {PROPOSAL_MINUTES}분이 지나 만료되었습니다. 가격이 바뀌었을 수 있어 다음 거래일에 다시 묻습니다."
+        proposal.update(status="approved" if decision == "approve" else "held", answered_at=now.isoformat())
+        write_setting(connection, PROPOSAL_KEY, proposal)
+        return proposal, None
+
+
+def signature(picks):
+    return sorted([o["symbol"], o["side"]] for o, _ in picks)
+
+
+def proposal_text(proposal):
+    side = {"BUY": "매수", "SELL": "매도"}
+    lines = ["[InvestPilot] 자동 리밸런싱 주문 승인 요청",
+             f"{proposal.get('follow') or '목표 비중'}에 맞추려면 아래 주문이 필요합니다."]
+    for o in proposal["orders"]:
+        price = f"${float(o['price']):,.2f}" if o["currency"] == "USD" else f"₩{int(Decimal(o['price'])):,}"
+        lines.append(f"- {o['name']} ({o['symbol']}) {side.get(o['side'], o['side'])} {o['quantity']}주 · 약 {price}")
+    expires = datetime.fromisoformat(proposal["expires_at"]).astimezone(KST)
+    lines += ["", f"승인하면 그때 가격으로 다시 계산해 위임 한도 안에서 주문하고, 오늘 남은 점검에서도 이 종목들은 묻지 않고 이어서 주문합니다.",
+              f"보류하면 오늘은 주문하지 않습니다. {expires:%H:%M}까지 답이 없으면 오늘은 넘어갑니다."]
+    return "\n".join(lines)
+
+
 def record(engine, entry):
     with engine.db() as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -244,12 +308,15 @@ def select(plan, mandate, settings, budget, now, us_open, kr=None):
     return picks, skipped
 
 
-async def run_once(broker, engine, now, run, trigger="schedule"):
-    """One automatic pass. Always records what it did and why; never raises for refusals."""
+async def run_once(broker, engine, now, run, trigger="schedule", ask=None):
+    """One automatic pass. Always records what it did and why; never raises for refusals.
+
+    `ask(text, proposal_id)` sends the Telegram approval request (buttons); without it, a run that
+    needs approval stops instead of sending."""
     entry = dict(id=uuid.uuid4().hex, at=now.isoformat(), trigger=trigger, outcome="skipped", reason=None,
                  plan_id=None, sent=[], not_sent=[], skipped=[], reconcile=[])
     try:
-        await _run(broker, engine, now, run, entry)
+        await _run(broker, engine, now, run, entry, ask)
     except (real_orders.OrderRefused, rebalance.PlanError) as exc:
         entry.update(outcome="skipped", reason=str(exc))
     except Exception as exc:  # network or unexpected: stop this pass, keep the reason
@@ -258,7 +325,50 @@ async def run_once(broker, engine, now, run, trigger="schedule"):
     return await run(record, engine, entry)
 
 
-async def _run(broker, engine, now, run, entry):
+async def gate(engine, now, run, entry, picks, mandate, link, ask):
+    """Telegram approval step. True when this run may send `picks` now."""
+    if not await run(confirm_required, engine):
+        return True
+    today = now.astimezone(KST).date().isoformat()
+    wanted = signature(picks)
+    previous = await run(load_proposal, engine)
+    covered = bool(previous) and previous["date"] == today and all(w in previous["signature"] for w in wanted)
+    if covered and previous["status"] == "pending" and now >= datetime.fromisoformat(previous["expires_at"]):
+        previous["status"] = "expired"
+        await run(save_proposal, engine, previous)
+    if covered:
+        status = previous["status"]
+        if status == "approved":
+            return True
+        entry["proposal_id"] = previous["id"]
+        if status == "pending":
+            entry.update(outcome="waiting", reason="텔레그램 승인을 기다리는 중입니다.")
+        elif status == "held":
+            entry.update(outcome="held", reason="오늘은 텔레그램에서 보류했습니다. 다음 거래일에 다시 묻습니다.")
+        else:
+            entry.update(outcome="held", reason="승인 요청에 답이 없어 오늘은 주문하지 않습니다. 다음 거래일에 다시 묻습니다.")
+        return False
+    proposal = dict(id=uuid.uuid4().hex, date=today, signature=wanted, status="pending", mandate_id=mandate["id"],
+                    follow=(mandate.get("follow") or {}).get("name"), created_at=now.isoformat(),
+                    expires_at=(now + timedelta(minutes=PROPOSAL_MINUTES)).isoformat(),
+                    orders=[dict(symbol=o["symbol"], name=o["name"], side=o["side"], quantity=q,
+                                 price=str(o["price"]), currency=o["currency"]) for o, q in picks])
+    if ask is None:
+        entry.update(outcome="halted", reason="텔레그램 승인이 필요한데 텔레그램이 연결되지 않아 주문하지 않았습니다.")
+        return False
+    try:
+        await ask(proposal_text(proposal), proposal["id"])
+    except Exception as exc:
+        log.warning("auto rebalance approval request failed: %s", type(exc).__name__)
+        entry.update(outcome="halted", reason="텔레그램 승인 요청을 보내지 못해 주문하지 않았습니다. 텔레그램 연결을 확인하세요.")
+        return False
+    await run(save_proposal, engine, proposal)
+    entry.update(outcome="proposed", proposal_id=proposal["id"],
+                 reason=f"텔레그램으로 주문 {len(picks)}건 승인을 요청했습니다.")
+    return False
+
+
+async def _run(broker, engine, now, run, entry, ask=None):
     if not real_orders.server_enabled():
         raise real_orders.OrderRefused("서버에서 실주문이 꺼져 있습니다.")
     if not server_enabled():
@@ -324,6 +434,8 @@ async def _run(broker, engine, now, run, entry):
             # Not a holiday but an unreadable calendar: tell the owner (Telegram reports halts).
             entry.update(outcome="halted", reason=kr.reason)
         return
+    if not await gate(engine, now, run, entry, picks, mandate, link, ask):
+        return
     approval = rebalance.Approval(confirm=True, orders=[{"id": o["id"], "quantity": q} for o, q in picks])
     _, plans = await run(rebalance.load, engine)
     stored = next(p for p in plans if p["id"] == plan["id"])
@@ -353,6 +465,19 @@ async def _run(broker, engine, now, run, entry):
         entry["reason"] = "응답을 받지 못한 주문이 있어 다음 자동 실행은 대사 후에 합니다."
 
 
+async def decide(broker, engine, proposal_id, decision, now, run, ask=None):
+    """Owner pressed 승인 or 보류 in Telegram. Approval runs the normal automatic pass at once
+    (fresh plan, every switch, mandate limit and market check again). Returns the reply text."""
+    proposal, problem = await run(answer_proposal, engine, proposal_id, decision, now)
+    if problem:
+        return f"[InvestPilot] {problem}"
+    if decision != "approve":
+        return "[InvestPilot] 보류했습니다. 오늘은 이 주문을 보내지 않고 다음 거래일에 다시 묻습니다."
+    entry = await run_once(broker, engine, now, run, trigger="telegram", ask=ask)
+    return report(entry) or ("[InvestPilot] 승인했지만 이번에는 주문하지 않았습니다: "
+                             + (entry.get("reason") or "조건에 맞는 주문이 없습니다."))
+
+
 def current_problem(engine, broker, mandate_id, now):
     """Re-read everything the run was allowed on. None when the next order may still go out."""
     if not real_orders.server_enabled():
@@ -379,7 +504,8 @@ def status(mandate, runs, settings, key, now, link=None):
                 mandate=mandate, active=bool(mandate) and problem is None, problem=problem, runs=runs[:10])
 
 
-def overview(account_enabled, mandate, runs, settings, key, now, link=None, owner=True, account=None):
+def overview(account_enabled, mandate, runs, settings, key, now, link=None, owner=True, account=None,
+             confirm=True):
     """Dashboard light: on only when the background loop would actually send orders now.
 
     `key` is None when no Toss account is connected. `checks` are the setup steps in the order the
@@ -406,7 +532,7 @@ def overview(account_enabled, mandate, runs, settings, key, now, link=None, owne
         on=failed is None, reason=failed[4] if failed else None, interval_minutes=interval_minutes(),
         checks=[dict(id=i, label=label, ok=ok, required=required, detail=None if ok else detail)
                 for i, label, ok, required, detail in checks],
-        mandate_status=(mandate or {}).get("status"), account_limits=limits,
+        mandate_status=(mandate or {}).get("status"), account_limits=limits, confirm=confirm,
         expires_at=mandate["expires_at"] if mandate and failed is None else None,
         follow=((mandate.get("follow") or {}).get("name") if failed is None else None),
         last_run=dict(at=last["at"], outcome=last["outcome"], reason=last.get("reason")) if last else None)
@@ -441,8 +567,18 @@ def report(entry, previous=None):
 class AutoRebalancer:
     """Background loop for the owner account. Started only when INVESTPILOT_AUTO_REBALANCE=true."""
 
-    def __init__(self, accounts, engine_for, set_user, notify=None):
+    def __init__(self, accounts, engine_for, set_user, notify=None, ask=None):
         self.accounts, self.engine_for, self.set_user, self.notify = accounts, engine_for, set_user, notify
+        self.ask = ask
+
+    async def decide(self, proposal_id, decision):
+        """Telegram button: approve or hold the owner's pending request."""
+        account = self.accounts.get("owner")
+        engine = await asyncio.to_thread(self.engine_for, "owner")
+        with self.set_user("owner"):
+            async with account["lock"]:
+                return await decide(account["broker"], engine, proposal_id, decision, datetime.now(KST),
+                                    asyncio.to_thread, self.ask)
 
     async def loop(self):
         delay = STARTUP_DELAY_SECONDS
@@ -457,7 +593,8 @@ class AutoRebalancer:
                 with self.set_user("owner"):
                     async with account["lock"]:
                         _, before = await asyncio.to_thread(load, engine)
-                        entry = await run_once(account["broker"], engine, datetime.now(KST), asyncio.to_thread)
+                        entry = await run_once(account["broker"], engine, datetime.now(KST), asyncio.to_thread,
+                                               ask=self.ask)
                 text = report(entry, before[0] if before else None)
                 if text and self.notify:
                     try:
