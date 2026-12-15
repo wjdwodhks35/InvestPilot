@@ -38,6 +38,7 @@ RUNS_KEY = "rebalance_auto_runs"
 CONFIRM_KEY = "rebalance_auto_confirm"     # {"telegram": bool}; default on: ask before sending
 PROPOSAL_KEY = "rebalance_auto_proposal"   # the latest Telegram approval request
 PROPOSAL_MINUTES = 30
+DAILY_KEY = "rebalance_auto_daily_note"    # KST date of the last "오늘의 구매 종목" notice
 RUN_LIMIT = 50
 ZERO = Decimal(0)
 log = logging.getLogger(__name__)
@@ -220,7 +221,7 @@ def signature(picks):
 
 def proposal_text(proposal):
     side = {"BUY": "매수", "SELL": "매도"}
-    lines = ["[InvestPilot] 자동 리밸런싱 주문 승인 요청",
+    lines = ["[InvestPilot] 오늘의 구매 종목 · 주문 승인 요청",
              f"{proposal.get('follow') or '목표 비중'}에 맞추려면 아래 주문이 필요합니다."]
     for o in proposal["orders"]:
         price = f"${float(o['price']):,.2f}" if o["currency"] == "USD" else f"₩{int(Decimal(o['price'])):,}"
@@ -228,6 +229,37 @@ def proposal_text(proposal):
     expires = datetime.fromisoformat(proposal["expires_at"]).astimezone(KST)
     lines += ["", f"승인하면 그때 가격으로 다시 계산해 위임 한도 안에서 주문하고, 오늘 남은 점검에서도 이 종목들은 묻지 않고 이어서 주문합니다.",
               f"보류하면 오늘은 주문하지 않습니다. {expires:%H:%M}까지 답이 없으면 오늘은 넘어갑니다."]
+    return "\n".join(lines)
+
+
+def daily_note(engine, entry, now, band_pct=None):
+    """Once per KRX trading day: tell the owner whether there is anything to buy today.
+
+    Runs that ask for approval or send orders already list the symbols, so they only mark the day.
+    A run with nothing to send during the session gives "오늘의 구매 종목 없음". Refusals, halts and
+    errors have their own messages and leave the day open. Returns the text to send, or None."""
+    local = now.astimezone(KST)
+    today = local.date().isoformat()
+    if not krx_calendar.clock_window(now) or today in krx_calendar.HOLIDAYS.get(local.year, {}):
+        return None
+    if entry["outcome"] not in ("proposed", "waiting", "held", "sent", "nothing"):
+        return None
+    with engine.db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if read_setting(connection, DAILY_KEY, None) == today:
+            return None
+        write_setting(connection, DAILY_KEY, today)
+    if entry["outcome"] != "nothing":
+        return None
+    side = {"BUY": "매수", "SELL": "매도"}
+    lines = [f"[InvestPilot] {local.month}월 {local.day}일 오늘의 구매 종목 없음"]
+    if entry.get("skipped"):
+        lines.append("목표에서 벗어난 종목은 있지만 아래 이유로 주문하지 않았습니다.")
+        lines += [f"- {o['name']} {side.get(o['side'], o['side'])}: {o['reason']}" for o in entry["skipped"]]
+    else:
+        band = f"±{band_pct:g}%p " if band_pct is not None else ""
+        lines.append(f"보유 비중이 목표 범위({band}이내) 안이라 오늘은 사고팔 것이 없습니다.")
+    lines.append("장중에 목표에서 벗어나면 그때 다시 알려드립니다.")
     return "\n".join(lines)
 
 
@@ -594,14 +626,21 @@ class AutoRebalancer:
                 with self.set_user("owner"):
                     async with account["lock"]:
                         _, before = await asyncio.to_thread(load, engine)
-                        entry = await run_once(account["broker"], engine, datetime.now(KST), asyncio.to_thread,
-                                               ask=self.ask)
+                        now = datetime.now(KST)
+                        entry = await run_once(account["broker"], engine, now, asyncio.to_thread, ask=self.ask)
+                        try:
+                            settings, _ = await asyncio.to_thread(rebalance.load, engine)
+                            note = await asyncio.to_thread(daily_note, engine, entry, now, settings.band_pct)
+                        except Exception as exc:   # the run's own report still goes out
+                            log.warning("auto rebalance daily note failed: %s", type(exc).__name__)
+                            note = None
                 text = report(entry, before[0] if before else None)
-                if text and self.notify:
-                    try:
-                        await self.notify(text)
-                    except Exception as exc:
-                        log.warning("auto rebalance notify failed: %s", type(exc).__name__)
+                for message in (text, note):
+                    if message and self.notify:
+                        try:
+                            await self.notify(message)
+                        except Exception as exc:
+                            log.warning("auto rebalance notify failed: %s", type(exc).__name__)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

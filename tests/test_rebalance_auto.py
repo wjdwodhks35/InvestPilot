@@ -414,3 +414,27 @@ def test_unknown_request_id_is_refused(engine):
     broker = FakeBroker()
     assert "유효하지 않습니다" in asyncio.run(auto.decide(broker, engine, "0" * 32, "approve", NOW, inline))
     assert broker.sent == []
+
+
+def test_daily_note_says_no_buys_once_per_trading_day(engine):
+    nothing = dict(outcome="nothing", skipped=[])
+    note = auto.daily_note(engine, nothing, NOW, 0.5)
+    assert "오늘의 구매 종목 없음" in note and "±0.5%p" in note
+    assert auto.daily_note(engine, nothing, NOW + timedelta(minutes=15), 0.5) is None   # once a day
+    tomorrow = NOW + timedelta(days=1)   # Friday
+    limited = dict(outcome="nothing", skipped=[dict(name="SK하이닉스", side="BUY", reason="한도 또는 최소 현금 때문에 1주도 살 수 없음")])
+    note = auto.daily_note(engine, limited, tomorrow, 0.5)
+    assert "구매 종목 없음" in note and "SK하이닉스 매수: 한도" in note
+
+
+def test_daily_note_skips_when_orders_were_listed_or_outside_the_session(engine):
+    # An approval request already lists today's buys: only mark the day.
+    assert auto.daily_note(engine, dict(outcome="proposed", skipped=[]), NOW) is None
+    assert auto.daily_note(engine, dict(outcome="nothing", skipped=[]), NOW + timedelta(minutes=15)) is None
+    other = NOW + timedelta(days=1)
+    # Halts and refusals keep their own messages and leave the day open.
+    assert auto.daily_note(engine, dict(outcome="halted", skipped=[]), other) is None
+    assert auto.daily_note(engine, dict(outcome="nothing", skipped=[]), other) is not None
+    # Night, weekend: nothing.
+    assert auto.daily_note(engine, dict(outcome="nothing", skipped=[]), NOW.replace(hour=20) + timedelta(days=2)) is None
+    assert auto.daily_note(engine, dict(outcome="nothing", skipped=[]), NOW + timedelta(days=3)) is None
