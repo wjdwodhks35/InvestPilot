@@ -14,7 +14,6 @@ Nothing here reads the account, writes targets, or touches orders.
 """
 
 import asyncio
-import html
 import logging
 import os
 from datetime import datetime, time
@@ -23,6 +22,7 @@ import httpx
 
 from app import krx_calendar, strategies, strategy_data, strategy_link, strategy_paper
 from app.live_watch import KST, read_setting, write_setting
+from app.stock_label import stock_label
 
 log = logging.getLogger(__name__)
 SENT_KEY = "telegram_daily_picks"
@@ -38,7 +38,7 @@ def enabled():
 
 
 def label(names, symbol):
-    return html.unescape(names.get(symbol) or strategies.NAMES.get(symbol) or symbol)
+    return stock_label(names.get(symbol), symbol)
 
 
 def pct(value, digits=1):
@@ -93,7 +93,7 @@ def build(now, sector, link, signal, base_url="", sector_error=None):
     lines += ["", f"📈 섹터 모멘텀 상위 {TOP} (3·6·12개월 평균 수익률)"]
     if sector:
         for rank, (code, value, above) in enumerate(sector["rows"][:TOP], start=1):
-            lines.append(f"{rank}. {label(names, code)} ({code}) {pct(value)}"
+            lines.append(f"{rank}. {label(names, code)} {pct(value)}"
                          f"{'' if above else ' · 200일선 아래'}")
         breadth = sector["breadth"] or 0
         above = sum(1 for row in sector["rows"] if row[2])
@@ -107,7 +107,7 @@ def build(now, sector, link, signal, base_url="", sector_error=None):
         meta = strategies.STRATEGIES[link["strategy"]]
         lines.append(f"🧭 실계좌가 따르는 전략: {meta['name']} (계좌의 {link['sleeve_pct']:g}%)")
         for symbol, target in sorted(link["targets"].items(), key=lambda item: -item[1]):
-            lines.append(f"- {label(names, symbol)} ({symbol}) 목표 {target:g}%")
+            lines.append(f"- {label(names, symbol)} 목표 {target:g}%")
         crash = link.get("crash") or {}
         if link["strategy"] == strategies.CRASH_STRATEGY:
             lines.append("급락 규칙: " + ("대피 중 (국내 위험자산을 국고채로 옮김)" if crash.get("escaped") else "정상"))
@@ -127,7 +127,7 @@ def build(now, sector, link, signal, base_url="", sector_error=None):
     if picks and (signal or {}).get("month") == month:
         lines += ["", f"💎 가치+퀄리티 상위 {len(picks)} (이번 달 신호, {signal['date']} 계산)"]
         for rank, pick in enumerate(picks, start=1):
-            lines.append(f"{rank}. {html.unescape(pick['name'])} ({pick['code']}) "
+            lines.append(f"{rank}. {stock_label(pick['name'], pick['code'])} "
                          f"PER {pick['per']:g} · PBR {pick['pbr']:g} · ROE {pick['roe']:g}%")
 
     if base_url:

@@ -292,7 +292,7 @@ def test_open_orders_halt_names_the_orders_and_ignores_finished_ones(engine):
     mandate(engine, broker)
     entry = run(broker, engine)
     assert entry["outcome"] == "halted"
-    assert "1건" in entry["reason"] and "360750 매수 3주 (PENDING)" in entry["reason"]
+    assert "1건" in entry["reason"] and "TIGER 미국S&P500(360750) 매수 3주 (PENDING)" in entry["reason"]
     broker.open_orders = [{"orderId": "b", "symbol": "005930", "side": "SELL", "status": "CANCELED", "quantity": "1"}]
     assert run(broker, engine)["outcome"] == "sent"
 

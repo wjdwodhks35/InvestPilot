@@ -26,6 +26,7 @@ from app import daily_picks, rebalance
 from app.alerts import kst_time
 from app.dashboard_signals import MAX_QUOTE_AGE, MOVE_PERCENT, dashboard_signals, session_change
 from app.live_watch import KST, read_setting, regular_hours, write_setting
+from app.stock_label import stock_label
 from app.telegram_settings import call
 from app.watch_market import refresh_watch_if_due, timestamp, watch_holdings_current
 
@@ -198,7 +199,7 @@ async def holdings_report(account, now, near_percent, refresh=refresh_watch_if_d
     lines.append(f"보유 {len(rows)}종목 · 확인 필요 {flagged}종목 (급등락 ±{MOVE_PERCENT}%, 검토 구간 ±{near_percent:g}%)")
     for row in rows:
         lines.append("")
-        lines.append(f"{'❗ ' if row['symbol'] in flags else ''}{row['name']} {money(row['price'], row['currency'])} "
+        lines.append(f"{'❗ ' if row['symbol'] in flags else ''}{stock_label(row['name'], row['symbol'])} {money(row['price'], row['currency'])} "
                      f"({signed(change) if (change := change_of(row)) is not None else '등락률 계산 불가'})")
         lines.append(f"  시세 {quote_note(row, now)}")
         for flag in flags.get(row["symbol"], []):
@@ -217,6 +218,7 @@ async def rebalance_report(account, engine, now, base_url):
     try:
         async with account["lock"]:
             raw = await rebalance.read_account(broker, [s for s, p in settings.targets.items() if p])
+            raw["names"] = await rebalance.names_for(broker, engine, list(settings.targets), asyncio.to_thread)
         plan = rebalance.analyze(raw, settings, now)
     except rebalance.PlanError as exc:
         return f"[리밸런싱] 미리보기를 만들지 못했습니다: {exc}\n{link}"
@@ -233,7 +235,7 @@ async def rebalance_report(account, engine, now, base_url):
         order = orders.get(position["symbol"])
         detail = (f"{'매도' if order['side'] == 'SELL' else '매수'} {order['quantity']}주 "
                   f"{money(Decimal(order['price']), order['currency'])}" if order else (position.get("note") or "주문 없음"))
-        lines.append(f"· {position['name']} {position['current_pct']}% → 목표 {position['target_pct']}% "
+        lines.append(f"· {stock_label(position['name'], position['symbol'])} {position['current_pct']}% → 목표 {position['target_pct']}% "
                      f"{position['action']} · {detail}")
     cost = [money(Decimal(value), cur) for cur, value in plan["cost"].items() if Decimal(value)]
     lines.append(f"예상 비용(수수료·세금) {' + '.join(cost) if cost else '₩0'}")

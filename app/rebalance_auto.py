@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from app import krx_calendar, real_orders, rebalance
 from app.live_watch import KST, read_setting, write_setting
+from app.stock_label import stock_label
 
 MANDATE_KEY = "rebalance_mandate"
 RUNS_KEY = "rebalance_auto_runs"
@@ -544,11 +545,11 @@ def report(entry, previous=None):
     Sent orders always; a halt or error only when its reason differs from the previous run's."""
     if entry["outcome"] == "sent":
         lines = ["[InvestPilot] 자동 리밸런싱 주문을 보냈습니다."]
-        lines += [f"- {o['name']} {'매도' if o['side'] == 'SELL' else '매수'} {o['quantity']}주 ({o['state']})"
+        lines += [f"- {stock_label(o.get('name'), o.get('symbol'))} {'매도' if o['side'] == 'SELL' else '매수'} {o['quantity']}주 ({o['state']})"
                   for o in entry["sent"]]
         if entry.get("not_sent"):
             lines.append(f"보내지 않은 주문 {len(entry['not_sent'])}건:")
-            lines += [f"- {o['name']} {'매도' if o['side'] == 'SELL' else '매수'} {o['quantity']}주 ({o['state']})"
+            lines += [f"- {stock_label(o.get('name'), o.get('symbol'))} {'매도' if o['side'] == 'SELL' else '매수'} {o['quantity']}주 ({o['state']})"
                       for o in entry["not_sent"]]
         if entry.get("reason"):
             lines.append(entry["reason"])
