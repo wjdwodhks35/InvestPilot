@@ -11,7 +11,6 @@ from app.real_orders are both on. Research, AI lab and paper engines must not im
 
 import asyncio
 import hashlib
-import html
 import logging
 import re
 import uuid
@@ -20,7 +19,8 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from app import krx_calendar, real_orders
+from app import krx_calendar, real_orders, strategies
+from app.stock_label import stock_label
 from app.live_watch import KST, read_setting, write_setting
 from app.portfolio import exchange_rate
 
@@ -344,7 +344,7 @@ def describe_open_orders(orders, names=None, limit=5):
     """'TIGER 미국S&P500 매수 3주 (PENDING), …' for halt messages."""
     names = names or {}
     side = {"BUY": "매수", "SELL": "매도"}
-    parts = [f"{html.unescape(names.get(o.get('symbol')) or o.get('name') or o.get('stockName') or o.get('symbol') or '?')} "
+    parts = [f"{stock_label(names.get(o.get('symbol')) or o.get('name') or o.get('stockName'), o.get('symbol'))} "
              f"{side.get(o.get('side'), o.get('side') or '')} {o.get('quantity') or '?'}주"
              f"{' (' + o['status'] + ')' if o.get('status') else ''}" for o in orders[:limit]]
     more = f" 외 {len(orders) - limit}건" if len(orders) > limit else ""
@@ -384,7 +384,7 @@ def analyze(raw, settings, now):
     for symbol in settings.targets:
         if symbol not in rows and settings.targets[symbol]:   # a 0% target with nothing held needs no row
             quote = quotes.get(symbol) or {}
-            rows[symbol] = dict(symbol=symbol, name=(raw.get("names") or {}).get(symbol, symbol),
+            rows[symbol] = dict(symbol=symbol, name=(raw.get("names") or {}).get(symbol) or strategies.NAMES.get(symbol, symbol),
                                 currency=quote.get("currency"),
                                 quantity=ZERO, price=dec(quote.get("lastPrice")))
 

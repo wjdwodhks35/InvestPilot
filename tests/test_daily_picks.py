@@ -137,3 +137,12 @@ def test_never_touches_orders_or_targets():
     source = inspect.getsource(dp)
     for word in ("trade(", "real_orders", "save_settings", "apply_targets", "rebalance."):
         assert word not in source
+
+
+def test_stock_label_formats_name_and_code():
+    from app.stock_label import stock_label
+    assert stock_label("TIGER 미국S&amp;P500", "360750") == "TIGER 미국S&P500(360750)"
+    assert stock_label(None, "148070") == "KIWOOM 국고채10년(148070)"   # strategy catalog fallback
+    assert stock_label("148070", "148070") == "KIWOOM 국고채10년(148070)"
+    assert stock_label(None, "999999") == "999999"
+    assert stock_label("삼성전자(005930)", "005930") == "삼성전자(005930)"

@@ -71,6 +71,9 @@ class FakeBroker:
             prices = {"005930": "70000", "000660": "180000"}
             return [{"symbol": code, "currency": "KRW", "lastPrice": prices[code], "timestamp": NOW.isoformat()}
                     for code in params["symbols"].split(",") if code in prices]
+        if path == "/api/v1/stocks":
+            names = {"005930": "삼성전자", "000660": "SK하이닉스"}
+            return [{"symbol": code, "name": names[code]} for code in params["symbols"].split(",") if code in names]
         raise AssertionError(path)
 
 
@@ -229,7 +232,7 @@ def test_holdings_puts_review_and_moves_first_and_shows_stale_quotes(tmp_path, m
     assert order == sorted(order)
     assert "하락 시 매도 검토선 근접 ₩70,000 (20일선 이탈 확인)" in text
     assert "급등 +10.0%" in text and "익절 참고가 근접 ₩20,000" in text
-    assert "가나다 ₩10,000 (+1.01%)" in text and "시세 12/10 10:00" in text
+    assert "가나다(000001) ₩10,000 (+1.01%)" in text and "시세 12/10 10:00" in text
     assert "오래된 시세" in text
     assert broker.trades == []
 
@@ -242,7 +245,7 @@ def test_holdings_lookup_failure_is_shown_with_last_data(tmp_path, monkeypatch):
     bot, *_ = make_bot(tmp_path, monkeypatch, broker)
     text = answer(bot, "holdings")
     assert "⚠ 보유내역 조회 실패" in text and "12/10 09:29에 마지막으로 확인" in text
-    assert "가나다 ₩10,000 (등락률 계산 불가)" in text and "31분 전 시세" in text
+    assert "가나다(000001) ₩10,000 (등락률 계산 불가)" in text and "31분 전 시세" in text
 
 
 def test_holdings_without_toss_connection(tmp_path, monkeypatch):
@@ -270,8 +273,8 @@ def test_rebalance_preview_keeps_waiting_plan_and_sends_nothing(tmp_path, monkey
         write_setting(connection, rebalance.PLANS_KEY, [waiting])
     text = answer(bot, "rebalance")
     assert "[리밸런싱 미리보기]" in text and "저장·주문하지 않음" in text
-    assert "삼성전자 70.0% → 목표 50.0% 축소 · 매도 2주" in text
-    assert "000660 0.0% → 목표 40.0% 확대" in text
+    assert "삼성전자(005930) 70.0% → 목표 50.0% 축소 · 매도 2주" in text
+    assert "SK하이닉스(000660) 0.0% → 목표 40.0% 확대" in text
     assert "예상 비용(수수료·세금)" in text and "예상 잔여 현금" in text
     assert "그대로 있습니다" in text and "https://pilot.example/rebalance" in text
     with engine.db() as connection:
