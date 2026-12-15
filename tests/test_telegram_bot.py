@@ -181,7 +181,7 @@ def test_duplicate_messages_are_answered_once_even_after_restart(tmp_path, monke
         self.calls.append((r.url.path.rsplit("/", 1)[1], json.loads(r.content or b"{}"))),
         httpx.Response(200, json={"ok": True, "result": self.updates}))[1]})
     poll(restarted, again)
-    assert again.calls[0] == ("getUpdates", {"timeout": 0, "allowed_updates": ["message"], "offset": 11})
+    assert again.calls[0] == ("getUpdates", {"timeout": 0, "allowed_updates": ["message", "callback_query"], "offset": 11})
     assert len(fake.sent()) == 1 and again.sent() == []
     assert tb.claim_update(engine, tb.bot_id(TOKEN), 10) is False
     assert tb.claim_update(engine, tb.bot_id(TOKEN), 11) is True
@@ -307,3 +307,33 @@ def test_price_alert_keeps_rules_and_adds_price_basis_and_time():
     live = datetime(2026, 12, 10, 10, 3, tzinfo=KST)
     [(_, text)] = alerts.evaluate([row], {"005930": {"exit": 69000}}, {"005930": 69500}, 2, {"005930": live})
     assert "근거: 직접 설정" in text and "시세 시각: 12/10 10:03" in text
+
+
+def button(update_id, data, chat=CHAT, sender=None):
+    return {"update_id": update_id, "callback_query": {
+        "id": f"q{update_id}", "data": data, "from": {"id": CHAT if sender is None else sender},
+        "message": {"message_id": 77, "chat": {"id": chat, "type": "private"}}}}
+
+
+def test_approval_buttons_only_count_from_the_registered_chat(tmp_path, monkeypatch):
+    bot, broker, _ = make_bot(tmp_path, monkeypatch)
+    decisions = []
+
+    async def decide(proposal_id, decision):
+        decisions.append((proposal_id, decision))
+        return "[InvestPilot] 처리 결과"
+    bot.decide = decide
+    pid = "a" * 32
+    fake = FakeTelegram([button(1, f"rb:ok:{pid}", chat=999, sender=999),   # stranger
+                         button(2, f"rb:ok:{pid}", sender=777),             # right chat, other sender
+                         button(3, "rb:ok:../../x"),                        # malformed
+                         button(4, f"rb:hold:{pid}"),
+                         button(5, f"rb:ok:{pid}")])
+    assert poll(bot, fake) == 5
+    assert decisions == [(pid, "hold"), (pid, "approve")]
+    methods = [m for m, _ in fake.calls if m != "getUpdates"]
+    assert methods.count("answerCallbackQuery") == 5
+    assert methods.count("editMessageReplyMarkup") == 2
+    assert [s["text"] for s in fake.sent()] == ["[InvestPilot] 처리 결과"] * 2
+    assert all(s["chat_id"] == str(CHAT) for s in fake.sent())
+    assert broker.trades == []

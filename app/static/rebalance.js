@@ -337,6 +337,7 @@
                     + (m.status === "stopped" ? " · 정지됨" : ""), "muted"));
         }
         $("rb-auto-stop").hidden = !(m && m.status === "active");
+        $("rb-auto-confirm").checked = auto.confirm !== false;
         const allow = $("rb-auto-allow");
         const checked = new Set(m && auto.active ? m.allowlist : Object.keys(settings.targets));
         allow.replaceChildren(...Object.keys(settings.targets).map(symbol => {
@@ -347,8 +348,9 @@
         if (!Object.keys(settings.targets).length) allow.append(el("p", "목표 비중을 먼저 저장하세요.", "muted"));
         $("rb-auto-runs").replaceChildren(...auto.runs.map(r => {
             const li = el("li");
-            const label = {sent: "주문 전송", halted: "정지", skipped: "건너뜀", nothing: "주문 없음", error: "오류"}[r.outcome] || r.outcome;
-            li.append(el("strong", `${new Date(r.at).toLocaleString("ko-KR", {timeZone: "Asia/Seoul"})} · ${label}${r.trigger === "manual" ? " (직접 실행)" : ""}`));
+            const label = {sent: "주문 전송", halted: "정지", skipped: "건너뜀", nothing: "주문 없음", error: "오류",
+                proposed: "텔레그램 승인 요청", waiting: "승인 대기", held: "보류"}[r.outcome] || r.outcome;
+            li.append(el("strong", `${new Date(r.at).toLocaleString("ko-KR", {timeZone: "Asia/Seoul"})} · ${label}${r.trigger === "manual" ? " (직접 실행)" : r.trigger === "telegram" ? " (텔레그램 승인)" : ""}`));
             if (r.reason) li.append(el("small", r.reason));
             for (const o of r.sent) li.append(el("small", `${side(o.side)} ${o.name} ${o.quantity}주 · ${o.state}`));
             for (const o of r.skipped) li.append(el("small", `제외: ${side(o.side)} ${o.name} · ${o.reason}`));
@@ -382,9 +384,17 @@
             await load(true);
         } catch (error) { say(error.message); }
     });
+    $("rb-auto-confirm").addEventListener("change", async event => {
+        const on = event.target.checked;
+        if (!on && !confirm("텔레그램 승인 없이, 위임 한도 안에서 바로 주문을 보내도록 바꿀까요?")) { event.target.checked = true; return; }
+        try {
+            await call("/api/rebalance/auto/confirm", "POST", {telegram: on});
+            say(on ? "이제 주문 전에 텔레그램으로 승인을 받습니다." : "텔레그램 승인 없이 위임 한도 안에서 바로 주문합니다.");
+        } catch (error) { event.target.checked = !on; say(error.message); }
+    });
     $("rb-auto-stop").addEventListener("click", () => act("/api/rebalance/auto/stop", "자동 주문을 정지했습니다.", "자동 주문을 지금 정지할까요?"));
     $("rb-auto-run").addEventListener("click", () => act("/api/rebalance/auto/run",
-        r => `자동 실행: ${r.reason || {sent: "주문을 보냈습니다.", nothing: "보낼 주문이 없습니다."}[r.outcome] || r.outcome}`,
+        r => `자동 실행: ${r.reason || {sent: "주문을 보냈습니다.", nothing: "보낼 주문이 없습니다.", proposed: "텔레그램으로 승인을 요청했습니다."}[r.outcome] || r.outcome}`,
         "위임 조건 안에서 지금 자동 실행할까요? 조건이 맞으면 실제 주문이 나갑니다."));
 
     $("rb-plan").addEventListener("click", () => act("/api/rebalance/plan", "계좌를 조회해 새 계획을 만들었습니다. 주문은 보내지 않았습니다."));

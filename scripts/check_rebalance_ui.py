@@ -126,6 +126,11 @@ def main():
                             page.locator("#rb-auto-form [name=confirm]").check()
                             page.locator("#rb-auto-form button[type=submit]").click()
                             page.wait_for_function("document.querySelector('#rb-auto-status').textContent.includes('유효')")
+                            # Telegram approval is on by default; no bot here, so switch to sending directly.
+                            assert page.locator("#rb-auto-confirm").is_checked()
+                            with page.expect_response("**/api/rebalance/auto/confirm") as switched:
+                                page.locator("#rb-auto-confirm").uncheck()
+                            assert switched.value.json() == {"confirm": False}
                             page.locator("#rb-auto-run").click()
                             page.wait_for_function("document.querySelector('#rb-auto-runs li')")
                             page.wait_for_function("!document.querySelector('#rb-unresolved').hidden")

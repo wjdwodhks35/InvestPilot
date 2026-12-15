@@ -9,6 +9,8 @@ update is never answered twice.
 Account data is answered only to the registered private chat. Commands never create,
 approve or send orders: /rebalance builds an unsaved preview with rebalance.analyze and
 leaves any stored plan (including one waiting for approval) untouched.
+The one exception is the 승인/보류 buttons on an automatic-rebalancing approval request: a press
+from the registered chat is handed to `decide` (AutoRebalancer.decide), which re-checks everything.
 """
 
 import asyncio
@@ -275,6 +277,7 @@ class TelegramBot:
         self.running = False
         self.last_error = None  # the receiver's last polling failure, shown by chat detection
         self.commands_set = None
+        self.decide = None  # async (proposal_id, "approve"|"hold") -> reply text; set by app.main
 
     @property
     def token(self):
@@ -303,7 +306,7 @@ class TelegramBot:
             bot = bot_id(token)
             engine = self.engine_for()
             offset = await asyncio.to_thread(next_offset, engine, bot)
-            params = {"timeout": timeout, "allowed_updates": ["message"]}
+            params = {"timeout": timeout, "allowed_updates": ["message", "callback_query"]}
             if offset is not None:
                 params["offset"] = offset
             updates = await call(client, token, "getUpdates", **params)
@@ -315,8 +318,39 @@ class TelegramBot:
                 if not await asyncio.to_thread(claim_update, engine, bot, update_id):
                     continue
                 handled += 1
-                await self.handle(client, token, update.get("message") or {})
+                if update.get("callback_query"):
+                    await self.handle_button(client, token, update["callback_query"])
+                else:
+                    await self.handle(client, token, update.get("message") or {})
             return handled
+
+    async def handle_button(self, client, token, query):
+        """승인/보류 on an approval request. Only the registered private chat counts."""
+        chat_id = self.registered_chat
+        message = query.get("message") or {}
+        sender = query.get("from") or {}
+        data = str(query.get("data") or "")
+        allowed = (bool(chat_id) and str(sender.get("id")) == chat_id
+                   and str((message.get("chat") or {}).get("id")) == chat_id)
+        match = re.fullmatch(r"rb:(ok|hold):([0-9a-f]{32})", data)
+        try:
+            await call(client, token, "answerCallbackQuery", callback_query_id=query.get("id"),
+                       text="처리 중입니다…" if allowed and match else "처리할 수 없는 버튼입니다.")
+        except (httpx.HTTPError, ValueError, KeyError):
+            log.warning("telegram answerCallbackQuery failed")
+        if not allowed or not match or self.decide is None:
+            return
+        try:  # take the buttons away so one request is answered once
+            await call(client, token, "editMessageReplyMarkup", chat_id=chat_id,
+                       message_id=message.get("message_id"), reply_markup={"inline_keyboard": []})
+        except (httpx.HTTPError, ValueError, KeyError):
+            log.warning("telegram editMessageReplyMarkup failed")
+        try:
+            text = await self.decide(match.group(2), "approve" if match.group(1) == "ok" else "hold")
+        except Exception:
+            log.warning("telegram approval failed")
+            text = "[InvestPilot] 승인 처리 중 오류가 났습니다. 주문이 나갔는지 리밸런싱 화면에서 확인하세요."
+        await self.reply(client, token, chat_id, text)
 
     async def handle(self, client, token, message):
         found = private_chat(message)
