@@ -18,6 +18,7 @@ from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 import httpx
 
 from app.live_watch import KST, read_setting, regular_hours, write_setting
+from app.stock_label import stock_label
 from app.watch_market import WATCH_REFRESH_SECONDS, refresh_watch
 
 log = logging.getLogger(__name__)
@@ -89,7 +90,7 @@ def evaluate(rows, rules, live_prices, near_percent, quote_times=None):
         if row.get("group") != "holding" or row.get("currency") != "KRW":
             continue
         symbol = row["symbol"]
-        name = row.get("name") or symbol
+        name = stock_label(row.get("name"), symbol)
         price = live_prices.get(symbol) or row.get("price")
         for event in review_events(row, price, rules.get(symbol) or {}, near_percent):
             kind, reached, level = event["kind"], event["reached"], event["level"]

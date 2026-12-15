@@ -277,7 +277,7 @@ def test_names_are_unescaped_in_telegram_message():
     state = {"strategy": next(iter(sl.strategies.STRATEGIES)), "sleeve_pct": 20,
              "signal": {"names": {"360750": "TIGER 미국S&amp;P500"}}}
     text = sl.message(state, "test", {"360750": 10.0}, {}, None)
-    assert "TIGER 미국S&P500: 10%" in text and "&amp;" not in text
+    assert "TIGER 미국S&P500(360750): 10%" in text and "&amp;" not in text
 
 
 def test_chart_name_is_unescaped():
