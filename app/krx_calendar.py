@@ -1,9 +1,11 @@
 """Is the KRX regular session open for orders right now? Fail closed.
 
 Two sources must agree before a domestic order is sent (real) or filled (paper):
-- Toss `GET /api/v1/market-calendar/KR`: today's regular session (same response shape as the
-  US calendar: `today.date`, `today.regularMarket.startTime/endTime`). If it cannot be read, is
-  for another day, or has no regular session today, the market counts as closed.
+- Toss `GET /api/v1/market-calendar/KR`: today's regular session. Unlike the US calendar the KR
+  sessions sit one level deeper, under the KRX+NXT integrated hours:
+  `today.date`, `today.integrated.regularMarket.startTime/endTime` (`integrated` is null on a full
+  holiday). If it cannot be read, is for another day, or has no regular session today, the market
+  counts as closed.
 - The built-in KRX table below: weekday holidays and special session hours (late opens such as the
   first session of the year and the CSAT day). A year missing from the table counts as closed, so
   the table has to be extended each December from the KRX notice.
@@ -83,7 +85,14 @@ def toss_window(calendar, day):
         return "closed"
     if not isinstance(today, dict) or str(today.get("date")) != day.isoformat():
         return None
-    regular = today.get("regularMarket")
+    if "integrated" not in today:
+        return None     # not the KR shape (e.g. a US-style flat `regularMarket`): unreadable
+    hours = today["integrated"]
+    if hours is None:
+        return "closed"
+    if not isinstance(hours, dict):
+        return None
+    regular = hours.get("regularMarket")
     if regular is None:
         return "closed"
     try:

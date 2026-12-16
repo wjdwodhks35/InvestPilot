@@ -252,8 +252,9 @@ def kr_calendar(day, start="09:00", end="15:30"):
     if start is None:
         today = None
     else:
-        today = {"date": day, "regularMarket": {"startTime": f"{day}T{start}:00+09:00",
-                                                "endTime": f"{day}T{end}:00+09:00"}}
+        # Toss KR shape: sessions under the KRX+NXT `integrated` hours.
+        today = {"date": day, "integrated": {"regularMarket": {"startTime": f"{day}T{start}:00+09:00",
+                                                               "endTime": f"{day}T{end}:00+09:00"}}}
     return {"today": today, "previousBusinessDay": {}, "nextBusinessDay": {}}
 
 
@@ -296,11 +297,52 @@ def test_special_session_hours_are_respected():
 
 def test_unreadable_calendar_blocks():
     day = "2026-12-10"
-    for broken in (None, {}, {"today": {"date": "2026-12-09", "regularMarket": {
-            "startTime": "2026-12-09T09:00:00+09:00", "endTime": "2026-12-09T15:30:00+09:00"}}},
-            {"today": {"date": day, "regularMarket": {"startTime": "bad"}}}):
+    for broken in (None, {}, {"today": {"date": "2026-12-09", "integrated": {"regularMarket": {
+            "startTime": "2026-12-09T09:00:00+09:00", "endTime": "2026-12-09T15:30:00+09:00"}}}},
+            {"today": {"date": day, "integrated": {"regularMarket": {"startTime": "bad"}}}},
+            {"today": {"date": day, "integrated": "bad"}}):
         state = krx.session(broken, at(day, 10))
         assert not state.open and "확인" in state.reason
+
+
+def toss_kr_response(day, prev, nxt, integrated=True):
+    """A full GET /api/v1/market-calendar/KR result as Toss sends it (KRX+NXT integrated hours)."""
+    def market_day(d):
+        return {"date": d, "integrated": {
+            "preMarket": {"startTime": f"{d}T08:00:00+09:00", "singlePriceAuctionStartTime": None,
+                          "endTime": f"{d}T08:50:00+09:00"},
+            "regularMarket": {"startTime": f"{d}T09:00:00+09:00",
+                              "singlePriceAuctionStartTime": f"{d}T15:20:00+09:00",
+                              "endTime": f"{d}T15:30:00+09:00"},
+            "afterMarket": {"startTime": f"{d}T15:40:00+09:00", "singlePriceAuctionStartTime": None,
+                            "endTime": f"{d}T20:00:00+09:00"}}}
+    today = market_day(day) if integrated else {"date": day, "integrated": None}
+    return {"previousBusinessDay": market_day(prev), "today": today, "nextBusinessDay": market_day(nxt)}
+
+
+def test_real_toss_kr_response_on_a_weekday_is_open():
+    # 2026-12-16 (Wed) 09:09: the daily message said "토스 장 운영 일정상 오늘은 국내 휴장" because the
+    # sessions were read from `today.regularMarket` instead of `today.integrated.regularMarket`.
+    day = "2026-12-16"
+    calendar = toss_kr_response(day, "2026-12-15", "2026-12-17")
+    assert krx.session(calendar, at(day, 9, 9)) == krx.Session(True)
+    assert krx.session(calendar, at(day, 15, 19)).open
+    assert not krx.session(calendar, at(day, 15, 20)).open
+    for weekday in ("2026-12-11", "2026-12-14", "2026-12-15", "2026-12-17", "2026-12-18"):
+        assert krx.session(toss_kr_response(weekday, "2026-12-01", "2026-12-30"), at(weekday, 10)).open
+
+
+def test_toss_full_holiday_and_us_style_shape():
+    day = "2026-12-16"
+    holiday = krx.session(toss_kr_response(day, "2026-12-15", "2026-12-17", integrated=False), at(day, 10))
+    assert not holiday.open and "휴장" in holiday.reason
+    no_regular = toss_kr_response(day, "2026-12-15", "2026-12-17")
+    no_regular["today"]["integrated"]["regularMarket"] = None
+    assert "휴장" in krx.session(no_regular, at(day, 10)).reason
+    # A flat US-style `regularMarket` is not the KR shape: unreadable, never silently "closed".
+    flat = {"today": {"date": day, "regularMarket": None}}
+    state = krx.session(flat, at(day, 10))
+    assert not state.open and state.reason.startswith(krx.UNREADABLE)
 
 
 def test_unknown_year_without_table_is_blocked():

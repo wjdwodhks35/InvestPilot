@@ -86,8 +86,8 @@ class FakeBroker:
             if self.kr_calendar is not None:
                 return self.kr_calendar
             day = (self.quote_time or datetime.now(timezone.utc)).astimezone(KST).date().isoformat()
-            return {"today": {"date": day, "regularMarket": {"startTime": f"{day}T09:00:00+09:00",
-                                                             "endTime": f"{day}T15:30:00+09:00"}},
+            return {"today": {"date": day, "integrated": {"regularMarket": {
+                        "startTime": f"{day}T09:00:00+09:00", "endTime": f"{day}T15:30:00+09:00"}}},
                     "previousBusinessDay": {}, "nextBusinessDay": {}}
         if path == "/api/v1/market-calendar/US":
             return {"today": {"date": "2026-12-10", "dayMarket": None, "preMarket": None, "afterMarket": None,
